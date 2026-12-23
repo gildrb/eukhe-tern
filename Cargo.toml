@@ -1,0 +1,10 @@
+[package]
+name = "eukhe-tern"
+version = "0.1.0"
+edition = "2021"
+description = "Tern Surface Protocol native chat frontend for Eukhe"
+license = "MIT"
+
+[dependencies]
+tern-sdk = "1.0.2"
+serde_json = "1"
