@@ -371,6 +371,69 @@ pub fn handle_key(app: &mut App, key: &Key) {
     app.dirty = true;
 }
 
+pub fn apply_native_edit(app: &mut App, edit: &Edit) {
+    app.draft
+        .apply_native_edit(edit.from, edit.to, &edit.text, edit.cursor, edit.len);
+    refresh_completion(app);
+    app.dirty = true;
+}
+
+pub fn undo_draft(app: &mut App) {
+    app.draft.undo();
+    refresh_completion(app);
+    app.dirty = true;
+}
+
+pub fn refresh_completion(app: &mut App) {
+    if app.overlay.is_some() {
+        app.completion = None;
+        return;
+    }
+    let previous = app
+        .completion
+        .as_ref()
+        .and_then(|state| state.selected_item().map(|item| item.value.clone()));
+    let next = autocomplete::suggestions(
+        app.draft.text(),
+        app.draft.cursor(),
+        &app.commands,
+        &app.files,
+    )
+    .map(|mut state| {
+        if let Some(previous) = previous {
+            if let Some(index) = state.items.iter().position(|item| item.value == previous) {
+                state.selected = index;
+            }
+        }
+        state
+    });
+    if next != app.completion {
+        app.completion = next;
+        app.dirty = true;
+    }
+}
+
+fn accept_completion(app: &mut App) {
+    let Some(completion) = app.completion.clone() else {
+        return;
+    };
+    let Some(item) = completion.selected_item().cloned() else {
+        return;
+    };
+    let cursor = completion.start + item.insert.chars().count();
+    app.draft
+        .replace_chars(completion.start, completion.end, &item.insert, cursor);
+    app.completion = None;
+    refresh_completion(app);
+    app.dirty = true;
+}
+
+fn item_index(item_id: &str) -> Option<usize> {
+    item_id
+        .rsplit_once("item-")
+        .and_then(|(_, index)| index.parse().ok())
+}
+
 fn handle_ctrl(app: &mut App, name: &str) {
     match name {
         "c" => {

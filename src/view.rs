@@ -1,6 +1,5 @@
 use tern_sdk::ui::{
-    self, Gap, IconAction, MessageSide, MessageVariant, Node, OverlaySize, Reveal, RuleVariant,
-    Side, Status, TargetKind, Tone, ToolPreview, View,
+    self, Anchor, Gap, Node, OverlaySize, RuleVariant, Status, TargetKind, Tone, ToolPreview, View,
 };
 
 use crate::autocomplete::{CompletionKind, COMMANDS};
@@ -14,9 +13,15 @@ pub fn build_view(app: &App) -> View<Msg> {
     } else {
         transcript_nodes(app)
     };
-    let mut view = View::new().main(main).dock(dock(app));
-    if let Some(overlay) = app.overlay.as_ref() {
-        view = view.layer(overlay_node(app, overlay));
+    let dock: Vec<Node<Msg>> = dock_nodes(app);
+    let layer: Option<Node<Msg>> = completion_overlay(app).or_else(|| {
+        app.overlay
+            .as_ref()
+            .map(|overlay| overlay_node(app, overlay))
+    });
+    let mut view = View::new().main(main).dock(dock);
+    if let Some(layer) = layer {
+        view = view.layer(vec![layer]);
     }
     view
 }
@@ -209,11 +214,13 @@ fn dock_nodes(app: &App) -> Vec<Node<Msg>> {
     rows
 }
 
-fn status_bar(app: &App) -> Node<Msg> {
-    let mut bar = ui::status().key("bar").child(ui::seg(app.model.clone()));
-    if !app.provider.is_empty() {
-        bar = bar.child(ui::seg(app.provider.clone()).tone(Tone::Muted));
-    }
+fn composer_bar(app: &App) -> Node<Msg> {
+    let mut bar = ui::row().key("bar").prop("composerPart", "bar").child(
+        ui::row()
+            .key("model")
+            .prop("composerPart", "model")
+            .child(ui::text(app.model.clone())),
+    );
     if !app.thinking.is_empty() {
         bar = bar.child(
             ui::text(format!("thinking {}", app.thinking))
@@ -247,14 +254,16 @@ fn status_bar(app: &App) -> Node<Msg> {
             .prop("composerPart", "usage"),
         );
     }
-    if app.cost > 0.0 {
-        bar = bar.child(
-            ui::seg(format!("${:.2}", app.cost))
-                .side(Side::Right)
-                .tone(Tone::Muted),
-        );
-    }
-    bar.into()
+    bar.child(
+        ui::text(if app.streaming { "Stop" } else { "Send" })
+            .tone(if app.streaming {
+                Tone::Error
+            } else {
+                Tone::Accent
+            })
+            .prop("composerPart", "extras"),
+    )
+    .into()
 }
 
 fn context_tone(percent: f64) -> Tone {
