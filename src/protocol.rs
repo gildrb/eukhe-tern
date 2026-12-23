@@ -245,6 +245,23 @@ pub struct ContextUsage {
     pub context_window: u64,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandInfo {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CommandsData {
+    #[serde(default)]
+    pub commands: Vec<CommandInfo>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

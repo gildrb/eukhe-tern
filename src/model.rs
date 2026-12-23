@@ -1,5 +1,6 @@
+use crate::autocomplete::CompletionState;
 use crate::editor::Draft;
-use crate::protocol::{AgentMessage, ContentBlock, ModelInfo};
+use crate::protocol::{AgentMessage, CommandInfo, ContentBlock, ModelInfo};
 use crate::rpc::Rpc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,9 +22,9 @@ impl Block {
 
 #[derive(Clone, Debug)]
 pub enum Msg {
-    Send,
     Focus,
-    PickModel(usize),
+    SelectItem(String),
+    ActivateItem(String),
 }
 
 pub fn blocks_of(message: &AgentMessage) -> Vec<Block> {
@@ -144,7 +145,10 @@ pub struct App {
     pub cwd: String,
     pub note: Option<String>,
     pub overlay: Option<Overlay>,
+    pub completion: Option<CompletionState>,
     pub models: Vec<ModelChoice>,
+    pub commands: Vec<CommandInfo>,
+    pub files: Vec<String>,
     pub quit: bool,
     pub dirty: bool,
     pub queued: u64,
@@ -152,6 +156,7 @@ pub struct App {
 
 impl App {
     pub fn new(rpc: Rpc, cwd: String) -> Self {
+        let files = crate::autocomplete::load_workspace_files(&cwd);
         Self {
             rpc,
             entries: Vec::new(),
@@ -172,7 +177,10 @@ impl App {
             cwd,
             note: None,
             overlay: None,
+            completion: None,
             models: Vec::new(),
+            commands: Vec::new(),
+            files,
             quit: false,
             dirty: true,
             queued: 0,

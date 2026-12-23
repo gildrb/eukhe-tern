@@ -3,16 +3,16 @@ use tern_sdk::ui::{
     Side, Status, TargetKind, Tone, ToolPreview, View,
 };
 
+use crate::autocomplete::{CompletionKind, COMMANDS};
 use crate::model::{App, Block, Entry, ModelChoice, Msg, Overlay, Tool, ToolStatus};
 
+pub const EDITOR_ID: &str = "dock.composer.ed";
+
 pub fn build_view(app: &App) -> View<Msg> {
-    let main = if app.entries.is_empty() && !app.streaming {
-        welcome(app)
+    let main: Vec<Node<Msg>> = if app.entries.is_empty() && !app.streaming {
+        vec![welcome(app)]
     } else {
-        ui::col()
-            .gap(Gap::Lg)
-            .children(app.entries.iter().map(entry_node))
-            .into()
+        transcript_nodes(app)
     };
     let mut view = View::new().main(main).dock(dock(app));
     if let Some(overlay) = app.overlay.as_ref() {
@@ -34,36 +34,66 @@ fn welcome(app: &App) -> Node<Msg> {
     card.into()
 }
 
-fn entry_node(entry: &Entry) -> Node<Msg> {
-    match entry {
-        Entry::User(text) => user_node(text),
-        Entry::Assistant {
-            blocks,
-            streaming,
-            error,
-            aborted,
-        } => assistant_node(blocks, *streaming, error.as_deref(), *aborted),
-        Entry::Tool(tool) => tool_node(tool),
-        Entry::Notice(text) => note_node(text, Tone::Muted),
+enum Group {
+    Reply {
+        nodes: Vec<Node<Msg>>,
+        aborted: bool,
+    },
+    Single(Node<Msg>),
+}
+
+fn transcript_nodes(app: &App) -> Vec<Node<Msg>> {
+    let mut groups: Vec<Group> = Vec::new();
+    for entry in &app.entries {
+        match entry {
+            Entry::User(text) => groups.push(Group::Single(user_node(text))),
+            Entry::Notice(text) => groups.push(Group::Single(note_node(text, Tone::Muted))),
+            Entry::Assistant {
+                blocks,
+                streaming,
+                error,
+                aborted,
+            } => groups.push(Group::Reply {
+                nodes: assistant_nodes(blocks, *streaming, error.as_deref()),
+                aborted: *aborted,
+            }),
+            Entry::Tool(tool) => {
+                let tool = tool_node(tool);
+                match groups.last_mut() {
+                    Some(Group::Reply { nodes, .. }) => nodes.push(tool),
+                    _ => groups.push(Group::Reply {
+                        nodes: vec![tool],
+                        aborted: false,
+                    }),
+                }
+            }
+        }
     }
+    groups
+        .into_iter()
+        .enumerate()
+        .map(|(index, group)| match group {
+            Group::Reply { nodes, aborted } => ui::col()
+                .key(format!("reply-{index}"))
+                .prop("chatPart", "reply")
+                .prop("interrupted", aborted)
+                .children(nodes)
+                .into(),
+            Group::Single(node) => node,
+        })
+        .collect()
 }
 
 fn user_node(text: &str) -> Node<Msg> {
-    ui::message()
-        .side(MessageSide::End)
-        .variant(MessageVariant::Auto)
+    ui::card()
+        .tone(Tone::User)
         .prop("chatPart", "prompt")
         .child(ui::md(text.to_string()))
         .into()
 }
 
-fn assistant_node(
-    blocks: &[Block],
-    streaming: bool,
-    error: Option<&str>,
-    aborted: bool,
-) -> Node<Msg> {
-    let thinking: Vec<Node<Msg>> = blocks
+fn assistant_nodes(blocks: &[Block], streaming: bool, error: Option<&str>) -> Vec<Node<Msg>> {
+    let mut nodes: Vec<Node<Msg>> = blocks
         .iter()
         .filter_map(|block| match block {
             Block::Thinking(text) if !text.trim().is_empty() => Some(
@@ -76,43 +106,23 @@ fn assistant_node(
                     .child(ui::md(text.clone()))
                     .into(),
             ),
-            _ => None,
-        })
-        .collect();
-    let body: Vec<Node<Msg>> = blocks
-        .iter()
-        .filter_map(|block| match block {
             Block::Text(text) if !text.trim().is_empty() => {
                 Some(ui::md(text.clone()).stream(streaming).into())
             }
             _ => None,
         })
         .collect();
-    let mut children = thinking;
-    children.extend(body);
     if let Some(error) = error {
-        children.push(ui::text(error.to_string()).tone(Tone::Error).into());
+        nodes.push(ui::text(error.to_string()).tone(Tone::Error).into());
     }
-    if children.is_empty() {
-        children.push(
+    if nodes.is_empty() {
+        nodes.push(
             ui::text(if streaming { "…" } else { "(empty reply)" })
                 .tone(Tone::Muted)
                 .into(),
         );
     }
-    let message = ui::message()
-        .side(MessageSide::Start)
-        .author("Eukhe")
-        .variant(MessageVariant::Auto)
-        .prop("chatPart", "reply")
-        .prop("interrupted", aborted)
-        .prop("reveal", Reveal::Always);
-    let message = if streaming {
-        message.pending(true).status("Streaming...")
-    } else {
-        message.actions(vec![IconAction::new("copy")])
-    };
-    message.children(children).into()
+    nodes
 }
 
 fn tool_identity(tool: &Tool) -> (String, String, TargetKind) {
@@ -152,11 +162,11 @@ fn note_node(text: &str, tone: Tone) -> Node<Msg> {
         .variant(RuleVariant::Note)
         .label(text.to_string())
         .tone(tone)
-        .prop("chatPart", "notice")
+        .prop("chatPart", "note")
         .into()
 }
 
-fn dock(app: &App) -> Node<Msg> {
+fn dock_nodes(app: &App) -> Vec<Node<Msg>> {
     let mut rows: Vec<Node<Msg>> = Vec::new();
     if app.streaming {
         rows.push(
@@ -166,32 +176,37 @@ fn dock(app: &App) -> Node<Msg> {
                 .prop("chatPart", "working")
                 .child(ui::spinner().style(ui::SpinnerStyle::Starburst))
                 .child(ui::text(if app.queued == 0 {
-                    "Working...".to_string()
+                    "Working…".to_string()
                 } else {
-                    format!("Working... ({} queued)", app.queued)
+                    format!("Working… ({} queued)", app.queued)
                 }))
                 .into(),
         );
     }
-    rows.push(
+    let mut composer_children: Vec<Node<Msg>> = vec![
         ui::editor()
             .key("ed")
             .text(app.draft.text().to_string())
             .cursor(app.draft.cursor_utf16())
-            .placeholder("Message Eukhe (Enter sends, Shift+Enter newline)")
+            .placeholder("Ask Eukhe — / commands · @ files")
             .sendable(true)
-            .max_lines(8u32)
-            .on_send(|_| Msg::Send)
+            .max_lines(12u32)
             .on_focus(Msg::Focus)
             .into(),
+        composer_bar(app),
+    ];
+    if let Some(note) = app.note.as_deref().filter(|note| !note.is_empty()) {
+        composer_children.push(ui::text(note.to_string()).tone(Tone::Muted).into());
+    }
+    rows.push(
+        ui::col()
+            .key("composer")
+            .prop("composerPart", "composer")
+            .prop("markdown", true)
+            .children(composer_children)
+            .into(),
     );
-    rows.push(status_bar(app));
-    ui::col()
-        .key("composer")
-        .gap(Gap::Sm)
-        .prop("composerPart", "composer")
-        .children(rows)
-        .into()
+    rows
 }
 
 fn status_bar(app: &App) -> Node<Msg> {
@@ -200,26 +215,36 @@ fn status_bar(app: &App) -> Node<Msg> {
         bar = bar.child(ui::seg(app.provider.clone()).tone(Tone::Muted));
     }
     if !app.thinking.is_empty() {
-        bar = bar.child(ui::seg(format!("thinking {}", app.thinking)).tone(Tone::Muted));
-    }
-    if let Some(name) = app.session_name.as_deref().filter(|name| !name.is_empty()) {
-        bar = bar.child(ui::seg(name.to_string()).tone(Tone::Muted));
-    }
-    bar = bar.child(
-        ui::seg(short_path(&app.cwd))
-            .side(Side::Right)
-            .tone(Tone::Muted),
-    );
-    if app.context_window > 0 {
         bar = bar.child(
-            ui::seg(format!(
-                "{} / {} ({:.0}%)",
+            ui::text(format!("thinking {}", app.thinking))
+                .tone(Tone::Muted)
+                .prop("composerPart", "effort"),
+        );
+    }
+    bar = bar.child(ui::row().key("gap").grow(1.0));
+    if let Some(name) = app.session_name.as_deref().filter(|name| !name.is_empty()) {
+        bar = bar.child(
+            ui::text(name.to_string())
+                .tone(Tone::Muted)
+                .prop("composerPart", "extras"),
+        );
+    }
+    if app.context_window > 0 {
+        let cost = if app.cost > 0.0 {
+            format!(" · ${:.2}", app.cost)
+        } else {
+            String::new()
+        };
+        bar = bar.child(
+            ui::text(format!(
+                "{} / {} ({:.0}%){}",
                 compact_count(app.context_tokens),
                 compact_count(app.context_window),
-                app.context_percent()
+                app.context_percent(),
+                cost
             ))
-            .side(Side::Right)
-            .tone(context_tone(app.context_percent())),
+            .tone(context_tone(app.context_percent()))
+            .prop("composerPart", "usage"),
         );
     }
     if app.cost > 0.0 {
@@ -248,13 +273,40 @@ fn compact_count(value: u64) -> String {
     }
 }
 
-fn short_path(path: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() => path
-            .strip_prefix(&home)
-            .map_or_else(|| path.to_string(), |rest| format!("~{rest}")),
-        _ => path.to_string(),
-    }
+fn completion_overlay(app: &App) -> Option<Node<Msg>> {
+    let completion = app.completion.as_ref()?;
+    let items: Vec<Node<Msg>> = completion
+        .items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let mut node = ui::item(item.label.clone())
+                .key(format!("item-{index}"))
+                .detail(item.detail.clone());
+            if item.kind == CompletionKind::File {
+                node = node.icon(ui::Icon::File);
+            }
+            node.into()
+        })
+        .collect();
+    let selected = format!("layer.complete.select.list.item-{}", completion.selected);
+    let list = ui::list()
+        .key("list")
+        .max_lines(10u32)
+        .empty("No matches")
+        .selected(selected)
+        .filter(completion.prefix.clone())
+        .on_select(|item| Msg::SelectItem(item.to_string()))
+        .on_activate(|item| Msg::ActivateItem(item.to_string()))
+        .children(items);
+    Some(
+        ui::overlay()
+            .key("complete")
+            .role("omp.autocomplete")
+            .anchor(Anchor::Caret(EDITOR_ID.to_string()))
+            .child(ui::col().key("select").role("omp.select").child(list))
+            .into(),
+    )
 }
 
 fn overlay_node(app: &App, overlay: &Overlay) -> Node<Msg> {
@@ -275,40 +327,39 @@ fn overlay_node(app: &App, overlay: &Overlay) -> Node<Msg> {
 }
 
 fn model_overlay(app: &App, models: &[ModelChoice], selected: usize) -> Node<Msg> {
-    let rows: Vec<Node<Msg>> = if models.is_empty() {
-        vec![ui::text("Loading models...").tone(Tone::Muted).into()]
+    let items: Vec<Node<Msg>> = if models.is_empty() {
+        vec![ui::item("Loading models...").disabled(true).into()]
     } else {
         models
             .iter()
             .enumerate()
             .map(|(index, choice)| {
-                let label = if choice.provider == app.provider && choice.id == app.model {
+                let current = choice.provider == app.provider && choice.id == app.model;
+                let label = if current {
                     format!("{} (current)", choice.name)
                 } else {
                     choice.name.clone()
                 };
-                let variant = if index == selected {
-                    "primary"
-                } else {
-                    "quiet"
-                };
-                ui::button(label)
-                    .variant(variant)
-                    .on_click(Msg::PickModel(index))
+                let detail = format!("{}/{}", choice.provider, choice.id);
+                ui::item(label)
+                    .key(format!("item-{index}"))
+                    .detail(detail)
                     .into()
             })
             .collect()
     };
+    let selected_id = format!("layer.panel.model.list.item-{selected}");
     ui::col()
-        .gap(Gap::Xs)
+        .key("model")
         .child(
-            ui::text(format!(
-                "{} · {} selected · ↑/↓ then Enter",
-                app.model, selected
-            ))
-            .tone(Tone::Muted),
+            ui::list()
+                .key("list")
+                .max_lines(14u32)
+                .selected(selected_id)
+                .on_select(|item| Msg::SelectItem(item.to_string()))
+                .on_activate(|item| Msg::ActivateItem(item.to_string()))
+                .children(items),
         )
-        .children(rows)
         .into()
 }
 
@@ -319,9 +370,9 @@ fn context_overlay(app: &App) -> Node<Msg> {
         kv("Thinking", &app.thinking),
         kv(
             "Session",
-            &app.session_name
-                .clone()
-                .unwrap_or_else(|| app.session_id.clone()),
+            app.session_name
+                .as_deref()
+                .unwrap_or(app.session_id.as_str()),
         ),
         kv(
             "Context",
@@ -351,23 +402,34 @@ fn kv(label: &str, value: &str) -> Node<Msg> {
 }
 
 fn help_overlay() -> Node<Msg> {
-    let lines = [
-        "/model     pick a model",
-        "/context   show context usage",
-        "/new       start a new session",
-        "/compact   compact the conversation",
-        "/clear     clear the local transcript",
-        "/help      this help",
-        "/quit      exit eukhe-tern",
-        "",
-        "Keys: Enter send · Shift+Enter newline · Ctrl+C abort · Ctrl+D quit",
-    ];
+    let rows: Vec<Node<Msg>> = COMMANDS
+        .iter()
+        .enumerate()
+        .map(|(index, command)| {
+            let mut label = format!("/{}", command.name);
+            if let Some(argument) = command.argument {
+                label.push(' ');
+                label.push_str(argument);
+            }
+            ui::item(label)
+                .key(format!("item-{index}"))
+                .detail(command.description.to_string())
+                .into()
+        })
+        .collect();
     ui::col()
-        .gap(Gap::Xs)
-        .children(
-            lines
-                .iter()
-                .map(|line| -> Node<Msg> { ui::text((*line).to_string()).into() }),
+        .gap(Gap::Sm)
+        .child(
+            ui::text(
+                "Keys: Enter send · Shift+Enter newline · Tab complete · Ctrl+C abort · Ctrl+D quit",
+            )
+            .tone(Tone::Muted),
+        )
+        .child(
+            ui::list()
+                .key("commands")
+                .max_lines(16u32)
+                .children(rows),
         )
         .into()
 }

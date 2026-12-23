@@ -1,15 +1,22 @@
 use serde_json::{Map, Value};
-
-use crate::model::{blocks_of, App, Entry, ModelChoice, Msg, Overlay, Tool, ToolStatus};
-use crate::protocol::{
-    decode, AgentMessage, Frame, MessagesData, ModelInfo, ModelsData, SessionState, SessionStats,
-    ToolOutput,
-};
-use crate::rpc::Rpc;
+use tern_sdk::wire::Edit;
 use tern_sdk::Key;
 
+use crate::autocomplete;
+use crate::model::{blocks_of, App, Entry, ModelChoice, Msg, Overlay, Tool, ToolStatus};
+use crate::protocol::{
+    decode, AgentMessage, CommandsData, Frame, MessagesData, ModelInfo, ModelsData, SessionState,
+    SessionStats, ToolOutput,
+};
+use crate::rpc::Rpc;
+
 pub fn initial_commands(rpc: &mut Rpc) -> Result<(), String> {
-    for command in ["get_state", "get_messages", "get_session_stats"] {
+    for command in [
+        "get_state",
+        "get_messages",
+        "get_session_stats",
+        "get_commands",
+    ] {
         rpc.send_simple(command)?;
     }
     Ok(())
@@ -164,6 +171,12 @@ fn apply_response(app: &mut App, command: &str, success: bool, data: &Value, err
                 apply_stats(app, stats);
             }
         }
+        "get_commands" => {
+            if let Some(commands) = decode::<CommandsData>(data) {
+                app.commands = commands.commands;
+                refresh_completion(app);
+            }
+        }
         "get_available_models" => {
             let models: Vec<ModelChoice> = decode::<ModelsData>(data)
                 .map(|models| models.models.iter().map(ModelChoice::from).collect())
@@ -189,6 +202,7 @@ fn apply_response(app: &mut App, command: &str, success: bool, data: &Value, err
             app.session_id.clear();
             app.session_name = None;
             app.note = None;
+            app.completion = None;
             app.dirty = true;
         }
         _ => {
@@ -284,9 +298,38 @@ pub fn handle_key(app: &mut App, key: &Key) {
         handle_overlay_key(app, key);
         return;
     }
+    if app.completion.is_some() {
+        match key.name.as_str() {
+            "up" => {
+                if let Some(completion) = app.completion.as_mut() {
+                    completion.move_selection(-1);
+                }
+                app.dirty = true;
+                return;
+            }
+            "down" => {
+                if let Some(completion) = app.completion.as_mut() {
+                    completion.move_selection(1);
+                }
+                app.dirty = true;
+                return;
+            }
+            "tab" | "enter" => {
+                accept_completion(app);
+                return;
+            }
+            "escape" => {
+                app.completion = None;
+                app.dirty = true;
+                return;
+            }
+            _ => {}
+        }
+    }
     if key.name == "paste" {
         if let Some(text) = key.text.as_deref() {
             app.draft.insert(text);
+            refresh_completion(app);
             app.dirty = true;
         }
         return;
@@ -294,26 +337,37 @@ pub fn handle_key(app: &mut App, key: &Key) {
     if !key.ctrl && !key.alt && !key.meta {
         if let Some(text) = key.typed() {
             app.draft.insert(text);
+            refresh_completion(app);
             app.dirty = true;
             return;
         }
     }
     match key.name.as_str() {
         "enter" if key.shift || key.alt => app.draft.insert("\n"),
-        "enter" => return submit(app),
+        "enter" => {
+            submit(app);
+            return;
+        }
         "backspace" => app.draft.backspace(),
         "delete" => app.draft.delete(),
         "left" => app.draft.move_by(-1),
         "right" => app.draft.move_by(1),
         "home" => app.draft.move_to_line(true),
         "end" => app.draft.move_to_line(false),
-        "up" => return navigate_history(app, true),
-        "down" => return navigate_history(app, false),
+        "up" => {
+            navigate_history(app, true);
+            return;
+        }
+        "down" => {
+            navigate_history(app, false);
+            return;
+        }
         "escape" => app.draft.clear(),
         "tab" => {}
         _ if key.ctrl => handle_ctrl(app, &key.name),
         _ => return,
     }
+    refresh_completion(app);
     app.dirty = true;
 }
 
@@ -360,9 +414,42 @@ fn handle_overlay_key(app: &mut App, key: &Key) {
 
 pub fn handle_msg(app: &mut App, msg: Msg) {
     match msg {
-        Msg::Send => submit(app),
         Msg::Focus => {}
-        Msg::PickModel(index) => pick_model(app, index),
+        Msg::SelectItem(item) => select_item(app, &item),
+        Msg::ActivateItem(item) => activate_item(app, &item),
+    }
+}
+
+fn select_item(app: &mut App, item: &str) {
+    let Some(index) = item_index(item) else {
+        return;
+    };
+    if let Some(Overlay::Model { selected, .. }) = app.overlay.as_mut() {
+        *selected = index;
+        app.dirty = true;
+        return;
+    }
+    if let Some(completion) = app.completion.as_mut() {
+        if index < completion.items.len() {
+            completion.selected = index;
+            app.dirty = true;
+        }
+    }
+}
+
+fn activate_item(app: &mut App, item: &str) {
+    let Some(index) = item_index(item) else {
+        return;
+    };
+    if matches!(app.overlay, Some(Overlay::Model { .. })) {
+        pick_model(app, index);
+        return;
+    }
+    if app.completion.is_some() {
+        if let Some(completion) = app.completion.as_mut() {
+            completion.selected = index.min(completion.items.len().saturating_sub(1));
+        }
+        accept_completion(app);
     }
 }
 
@@ -378,6 +465,7 @@ fn pick_model(app: &mut App, index: usize) {
     app.model = choice.name;
     app.provider = choice.provider;
     app.overlay = None;
+    app.note = None;
     app.dirty = true;
 }
 
@@ -386,6 +474,15 @@ fn submit(app: &mut App) {
         return;
     }
     let text = app.draft.take();
+    submit_text(app, text);
+}
+
+pub fn submit_text(app: &mut App, text: String) {
+    if text.trim().is_empty() {
+        return;
+    }
+    app.completion = None;
+    app.draft.clear();
     app.history.insert(0, text.clone());
     app.history_pos = 0;
     app.dirty = true;
@@ -403,15 +500,18 @@ fn handle_slash(app: &mut App, command: &str) {
                 models: app.models.clone(),
                 selected: 0,
             });
+            app.completion = None;
             send_simple(app, "get_available_models");
             app.dirty = true;
         }
         "context" => {
             app.overlay = Some(Overlay::Context);
+            app.completion = None;
             app.dirty = true;
         }
         "help" => {
             app.overlay = Some(Overlay::Help);
+            app.completion = None;
             app.dirty = true;
         }
         "clear" => {

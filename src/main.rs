@@ -1,4 +1,5 @@
 mod app;
+mod autocomplete;
 mod editor;
 mod model;
 mod protocol;
@@ -7,15 +8,16 @@ mod view;
 
 use std::time::Duration;
 
-use app::{apply_frame, handle_key, handle_msg, initial_commands};
+use app::{
+    apply_frame, apply_native_edit, handle_key, handle_msg, initial_commands, submit_text,
+    undo_draft,
+};
 use model::{App, Msg};
 use protocol::Frame;
 use rpc::Rpc;
 use tern_sdk::wire::{feature, Event, Font};
 use tern_sdk::{Input, Options, Session, SurfaceOptions};
-use view::build_view;
-
-const EDITOR_ID: &str = "dock.ed";
+use view::{build_view, EDITOR_ID};
 
 fn main() {
     if let Err(error) = run() {
@@ -33,6 +35,8 @@ fn run() -> Result<(), String> {
     let options = Options::new()
         .app("eukhe-tern")
         .version(env!("CARGO_PKG_VERSION"))
+        .feature(feature::EDIT)
+        .feature(feature::UNDO)
         .feature(feature::SEND);
     let mut session = Session::<Msg>::connect(options)
         .map_err(|error| format!("failed to connect to Tern: {error}"))?
@@ -87,6 +91,15 @@ fn run() -> Result<(), String> {
         match session.next(timeout) {
             Ok(Some(Input::Key(key))) => handle_key(&mut app, &key),
             Ok(Some(Input::Msg(msg, _))) => handle_msg(&mut app, msg),
+            Ok(Some(Input::Event(Event::Edit(edit)))) => {
+                apply_native_edit(&mut app, &edit);
+            }
+            Ok(Some(Input::Event(Event::Undo(_)))) => {
+                undo_draft(&mut app);
+            }
+            Ok(Some(Input::Event(Event::Send(send)))) => {
+                submit_text(&mut app, send.text);
+            }
             Ok(Some(Input::Event(Event::Gone(gone)))) => {
                 if gone.sf.as_deref() == Some(surface_id.as_str())
                     || gone.ids.iter().any(|id| id == &surface_id)

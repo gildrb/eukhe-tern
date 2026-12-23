@@ -34,14 +34,16 @@ Arguments are passed to `eukhe --mode rpc`.
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Send |
+| `Enter` | Accept completion, or send |
+| `Tab` | Accept the selected `/` or `@` suggestion |
+| `Up` / `Down` | Move the completion selection, else history or model overlay |
 | `Shift+Enter` / `Alt+Enter` / `Ctrl+J` | Newline |
 | `Ctrl+C` | Abort the running turn, or quit when idle |
 | `Ctrl+D` | Quit when the composer is empty |
-| `Esc` | Close overlay / clear draft |
-| `Up` / `Down` | History, or model selection in the model overlay |
+| `Esc` | Close completion or overlay, else clear draft |
 | `Left` / `Right`, `Home` / `End` | Cursor movement |
 | `Ctrl+U` / `Ctrl+W` | Delete before cursor / delete word |
+| `Ctrl+Z` | Undo draft edits (native Tern undo) |
 
 ## Slash commands
 
@@ -53,7 +55,10 @@ Arguments are passed to `eukhe --mode rpc`.
 - `/help` — command reference
 - `/quit` — exit
 
-Other slash text and normal prompts go to the Eukhe backend.
+Typing `/` opens a native Tern completion popup anchored at the composer caret,
+covering Eukhe's built-in slash commands plus the dynamic commands returned by
+`get_commands` (skills, templates and extensions). `@` opens the workspace file
+completion. Other slash text and normal prompts go to the Eukhe backend.
 
 ## How it works
 
@@ -61,8 +66,9 @@ Other slash text and normal prompts go to the Eukhe backend.
 src/main.rs      Tern session loop and RPC backend lifecycle
 src/rpc.rs       spawns `eukhe --mode rpc`, JSONL writer/reader, waker
 src/protocol.rs  typed serde frames, messages, models, state and stats
-src/model.rs     UI model: entries, tools, overlays, App
-src/editor.rs    pure Draft editor (codepoint cursor and edits)
+src/model.rs     UI model: entries, tools, overlays, completions, App
+src/editor.rs    pure Draft editor (codepoint cursor, native edits, undo)
+src/autocomplete.rs slash command table, fuzzy matching, file search
 src/app.rs       exhaustive frame folding, slash commands, key handling
 src/view.rs      pure native Tern view tree
 ```
@@ -77,5 +83,7 @@ Tern nodes. The surface opens as `inline`, `chat: true`, `font: sans`, role
 - One session per frontend process; `/new` replaces the active session.
 - Image clipboard paste and scheduled/heartbeat commands are not implemented;
   the in-process RPC backend has no scheduling plane.
-- `/model` uses a native button list; the full Eukhe TUI model hub (roles,
-  scoped models, tiers) is not ported.
+- `/model` uses a native Tern list in an overlay; the full Eukhe TUI model hub
+  (roles, scoped models, tiers) is not ported.
+- `/help` lists the built-in command surface; some client-only commands still
+  print help or are forwarded to the RPC backend.
