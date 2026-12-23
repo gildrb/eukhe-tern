@@ -3,13 +3,13 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tern_sdk::Waker;
 
 pub struct Rpc {
     stdin: ChildStdin,
     child: Child,
-    events: Receiver<Value>,
+    events: Receiver<Option<String>>,
     next_id: u64,
 }
 
@@ -27,21 +27,19 @@ impl Rpc {
             .map_err(|error| format!("failed to start eukhe: {error}"))?;
         let stdin = child.stdin.take().ok_or("eukhe stdin unavailable")?;
         let stdout = child.stdout.take().ok_or("eukhe stdout unavailable")?;
-        let (tx, rx): (Sender<Value>, Receiver<Value>) = mpsc::channel();
+        let (tx, rx): (Sender<Option<String>>, Receiver<Option<String>>) = mpsc::channel();
         thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines() {
                 let Ok(line) = line else { break };
-                if let Ok(value) = serde_json::from_str::<Value>(&line) {
-                    if tx.send(value).is_err() {
-                        break;
-                    }
-                    if let Some(waker) = &waker {
-                        waker.wake();
-                    }
+                if tx.send(Some(line)).is_err() {
+                    return;
+                }
+                if let Some(waker) = &waker {
+                    waker.wake();
                 }
             }
-            let _ = tx.send(Value::Null);
+            let _ = tx.send(None);
             if let Some(waker) = &waker {
                 waker.wake();
             }
@@ -54,15 +52,11 @@ impl Rpc {
         })
     }
 
-    pub fn events(&self) -> &Receiver<Value> {
+    pub fn events(&self) -> &Receiver<Option<String>> {
         &self.events
     }
 
-    pub fn send(
-        &mut self,
-        command: &str,
-        mut payload: serde_json::Map<String, Value>,
-    ) -> Result<(), String> {
+    pub fn send(&mut self, command: &str, mut payload: Map<String, Value>) -> Result<(), String> {
         self.next_id += 1;
         payload.insert(
             "id".to_string(),
@@ -79,7 +73,7 @@ impl Rpc {
     }
 
     pub fn send_simple(&mut self, command: &str) -> Result<(), String> {
-        self.send(command, serde_json::Map::new())
+        self.send(command, Map::new())
     }
 }
 

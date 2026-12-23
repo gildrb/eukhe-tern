@@ -1,13 +1,19 @@
 mod app;
+mod editor;
+mod model;
+mod protocol;
 mod rpc;
+mod view;
 
 use std::time::Duration;
 
-use app::{App, Msg};
+use app::{apply_frame, handle_key, handle_msg, initial_commands};
+use model::{App, Msg};
+use protocol::Frame;
 use rpc::Rpc;
-use tern_sdk::ui::View;
 use tern_sdk::wire::{feature, Event, Font};
 use tern_sdk::{Input, Options, Session, SurfaceOptions};
+use view::build_view;
 
 const EDITOR_ID: &str = "dock.ed";
 
@@ -21,11 +27,7 @@ fn main() {
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        println!("eukhe-tern — Tern Surface Protocol native chat frontend for Eukhe");
-        println!();
-        println!("usage: eukhe-tern [EUKHE ARGS...]");
-        println!();
-        println!("Run inside a Tern pane. Arguments are passed to `eukhe --mode rpc`.");
+        print_help();
         return Ok(());
     }
     let options = Options::new()
@@ -39,14 +41,7 @@ fn run() -> Result<(), String> {
                 .to_string()
         })?;
     let waker = session.waker();
-    let rpc = Rpc::start(&args, waker);
-    let rpc = match rpc {
-        Ok(rpc) => rpc,
-        Err(error) => {
-            let _ = session.close();
-            return Err(error);
-        }
-    };
+    let rpc = Rpc::start(&args, waker)?;
     let surface = session
         .open(
             SurfaceOptions::inline()
@@ -61,25 +56,27 @@ fn run() -> Result<(), String> {
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| ".".to_string());
     let mut app = App::new(rpc, cwd);
-    app.initial_commands();
+    if let Err(error) = initial_commands(&mut app.rpc) {
+        let _ = session.close();
+        return Err(error);
+    }
     session
-        .render(surface, app.build_view())
+        .render(surface, build_view(&app))
         .map_err(|error| format!("failed to render: {error}"))?;
-    app.clear_dirty();
+    app.dirty = false;
     session
         .focus(surface, Some(EDITOR_ID))
         .map_err(|error| format!("failed to focus editor: {error}"))?;
     let surface_id = session.surface_id(surface).to_string();
     loop {
-        app.drain_events();
-        if app.dirty() {
-            let view: View<Msg> = app.build_view();
+        drain_events(&mut app);
+        if app.dirty {
             session
-                .render(surface, view)
+                .render(surface, build_view(&app))
                 .map_err(|error| format!("failed to render: {error}"))?;
-            app.clear_dirty();
+            app.dirty = false;
         }
-        if app.is_quit() {
+        if app.quit {
             break;
         }
         let timeout = if session.waker().is_some() {
@@ -88,18 +85,18 @@ fn run() -> Result<(), String> {
             Some(Duration::from_millis(16))
         };
         match session.next(timeout) {
-            Ok(Some(Input::Key(key))) => app.handle_key(&key),
-            Ok(Some(Input::Msg(msg, _))) => app.handle_msg(msg),
+            Ok(Some(Input::Key(key))) => handle_key(&mut app, &key),
+            Ok(Some(Input::Msg(msg, _))) => handle_msg(&mut app, msg),
             Ok(Some(Input::Event(Event::Gone(gone)))) => {
                 if gone.sf.as_deref() == Some(surface_id.as_str())
                     || gone.ids.iter().any(|id| id == &surface_id)
                 {
                     break;
                 }
-                app.mark_dirty();
+                app.dirty = true;
             }
             Ok(Some(Input::Event(Event::Resize(_) | Event::Theme(_) | Event::Motion(_)))) => {
-                app.mark_dirty();
+                app.dirty = true;
             }
             Ok(Some(Input::Event(_) | Input::Clipboard(_))) => {}
             Ok(None) => {}
@@ -114,4 +111,26 @@ fn run() -> Result<(), String> {
         .close()
         .map_err(|error| format!("failed to close Tern surface: {error}"))?;
     Ok(())
+}
+
+fn drain_events(app: &mut App) {
+    while let Ok(message) = app.rpc.events().try_recv() {
+        match message {
+            Some(line) => {
+                if let Some(frame) = Frame::parse(&line) {
+                    apply_frame(app, frame);
+                }
+            }
+            None => {
+                app.quit = true;
+                app.set_note("eukhe backend disconnected".to_string());
+            }
+        }
+    }
+}
+
+fn print_help() {
+    println!("eukhe-tern - Tern Surface Protocol native chat frontend for Eukhe");
+    println!("usage: eukhe-tern [EUKHE ARGS...]");
+    println!("Run inside a Tern pane. Arguments are passed to `eukhe --mode rpc`.");
 }

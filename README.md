@@ -35,14 +35,13 @@ Arguments are passed to `eukhe --mode rpc`.
 | Key | Action |
 | --- | --- |
 | `Enter` | Send |
-| `Ctrl+J` | Newline |
-| `Ctrl+O` | Toggle thinking sections |
+| `Shift+Enter` / `Alt+Enter` / `Ctrl+J` | Newline |
 | `Ctrl+C` | Abort the running turn, or quit when idle |
 | `Ctrl+D` | Quit when the composer is empty |
 | `Esc` | Close overlay / clear draft |
 | `Up` / `Down` | History, or model selection in the model overlay |
-| `Ctrl+A` / `Ctrl+E`, `Home` / `End` | Cursor movement |
-| `Ctrl+U` / `Ctrl+K` / `Ctrl+W` | Delete line / forward / word |
+| `Left` / `Right`, `Home` / `End` | Cursor movement |
+| `Ctrl+U` / `Ctrl+W` | Delete before cursor / delete word |
 
 ## Slash commands
 
@@ -59,9 +58,13 @@ Other slash text and normal prompts go to the Eukhe backend.
 ## How it works
 
 ```
-src/main.rs   Tern session loop and RPC backend lifecycle
-src/rpc.rs    spawns `eukhe --mode rpc`, JSONL writer/reader, waker
-src/app.rs    state machine, RPC event folding, native Tern view tree
+src/main.rs      Tern session loop and RPC backend lifecycle
+src/rpc.rs       spawns `eukhe --mode rpc`, JSONL writer/reader, waker
+src/protocol.rs  typed serde frames, messages, models, state and stats
+src/model.rs     UI model: entries, tools, overlays, App
+src/editor.rs    pure Draft editor (codepoint cursor and edits)
+src/app.rs       exhaustive frame folding, slash commands, key handling
+src/view.rs      pure native Tern view tree
 ```
 
 Tern events (`Input::Key`, `Input::Msg`, `Input::Event`) drive the same editor and
