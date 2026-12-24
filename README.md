@@ -39,7 +39,7 @@ Arguments are passed to `eukhe --mode rpc`.
   <br><i>The empty session, light and dark.</i>
 </p>
 
-Type a prompt, use `/` for commands and `@` for workspace files. The surface follows Tern's light or dark appearance; dark mode uses the Forge (Rex) palette from the dotfiles.
+Type a prompt, use `/` for commands and `@` for workspace files. The surface follows Tern's light or dark appearance and takes every color from the active Tern theme.
 
 <p align="center">
   <img src="docs/screenshots/light-chat.png" width="720" alt="eukhe-tern chat in light mode: the prompt, one Worked run with a thinking step and Bash tool, the reply and the composer">
