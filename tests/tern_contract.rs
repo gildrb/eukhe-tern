@@ -129,6 +129,8 @@ fn app_with_turn() -> App {
             streaming: false,
             error: None,
             aborted: false,
+            started_at_ms: Some(1_000),
+            settled_at_ms: Some(1_500),
         },
         Entry::tool(bash),
     ];
@@ -155,6 +157,8 @@ fn chat_wire_matches_the_omp_contract() {
     assert!(says(&app_with_turn(), "\"command\":\"ls\""));
     assert!(says(&app_with_turn(), "\"lang\":\"bash\""));
     assert!(says(&app_with_turn(), "\"took\":2000"));
+    // The tool's `at` feeds Tern's work-fold timing.
+    assert!(says(&app_with_turn(), "\"at\":1000"));
     assert!(says(&app_with_turn(), "\"composerPart\":\"composer\""));
     assert!(says(&app_with_turn(), "\"composerPart\":\"bar\""));
     assert!(
@@ -184,6 +188,8 @@ fn thinking_section_is_the_omp_thinking_role() {
         streaming: true,
         error: None,
         aborted: false,
+        started_at_ms: Some(1_000),
+        settled_at_ms: None,
     };
     let text = wire(&app);
     assert!(text.contains("\"role\":\"omp.thinking.live\""), "{text}");
@@ -412,4 +418,58 @@ fn completion_items_carry_kind_and_insert_text() {
         selected: 0,
     };
     assert_eq!(state.selected_item().unwrap().insert, "model ");
+}
+
+#[test]
+fn a_thought_and_its_answer_are_separate_reply_parts() {
+    // The thought-only reply is a step of its own (folded as a thought
+    // block), with the tool beside it in `main` and the answer after it.
+    let text = wire(&app_with_turn());
+    let thought = text.find("\"chatPart\":\"thought\"").expect("thought part");
+    let tool = text.find("\"role\":\"omp.tool.bash\"").expect("tool role");
+    let answer = text.find("Hi!").expect("answer text");
+    assert!(thought < tool, "thought folds before the tool: {text}");
+    assert!(tool < answer, "answer reply follows the tool: {text}");
+    assert!(
+        text.contains("\"took\":500"),
+        "thought carries its took: {text}"
+    );
+}
+
+#[test]
+fn a_user_toggle_keeps_a_settled_tool_open() {
+    let app = app_with_turn();
+    assert!(
+        says(&app, "\"collapsed\":true"),
+        "settled tool starts folded"
+    );
+    let mut app = app;
+    app.set_tool_collapsed("t1", false);
+    assert!(
+        says(&app, "\"collapsed\":false"),
+        "an opened tool stays open across renders"
+    );
+    // A running tool is open by default; the user can fold it explicitly.
+    let mut app = App::new(".".to_string());
+    let mut bash = Tool::new("t1", "bash", serde_json::json!({ "command": "ls" }));
+    bash.status = ToolStatus::Running;
+    bash.started_at_ms = Some(1_000);
+    app.entries.push(Entry::tool(bash));
+    assert!(says(&app, "\"collapsed\":false"));
+    app.set_tool_collapsed("t1", true);
+    assert!(says(&app, "\"collapsed\":true"));
+}
+
+#[test]
+fn welcome_hero_names_the_project_and_offers_the_chips() {
+    let mut app = App::new("/work/my-project".to_string());
+    app.model = "test-model".to_string();
+    let text = wire(&app);
+    assert!(
+        text.contains("What should we build in my-project?"),
+        "{text}"
+    );
+    assert!(text.contains("\"role\":\"omp.welcome\""), "{text}");
+    assert!(text.contains("\"role\":\"omp.welcome.project\""), "{text}");
+    assert!(text.contains("\"chatPart\":\"welcome\""), "{text}");
 }

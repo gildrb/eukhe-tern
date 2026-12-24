@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::autocomplete::CompletionState;
 use crate::editor::Draft;
 use crate::protocol::{AgentMessage, CommandInfo, ContentBlock, ModelInfo, ToolDetails};
@@ -31,6 +33,7 @@ pub enum Msg {
     OpenModel,
     SelectItem(String),
     ActivateItem(String),
+    ToggleTool { id: String, collapsed: bool },
 }
 
 pub fn blocks_of(message: &AgentMessage) -> Vec<Block> {
@@ -146,6 +149,8 @@ pub enum Entry {
         streaming: bool,
         error: Option<String>,
         aborted: bool,
+        started_at_ms: Option<u64>,
+        settled_at_ms: Option<u64>,
     },
     Tool(Box<Tool>),
     Notice(String),
@@ -157,11 +162,22 @@ impl Entry {
     }
 
     pub fn assistant(message: &AgentMessage, streaming: bool) -> Self {
+        Entry::assistant_at(message, streaming, None, None)
+    }
+
+    pub fn assistant_at(
+        message: &AgentMessage,
+        streaming: bool,
+        started_at_ms: Option<u64>,
+        settled_at_ms: Option<u64>,
+    ) -> Self {
         Entry::Assistant {
             blocks: blocks_of(message),
             streaming,
             error: message.error_message.clone(),
             aborted: message.aborted(),
+            started_at_ms,
+            settled_at_ms,
         }
     }
 
@@ -247,6 +263,10 @@ pub struct App {
     pub quit: bool,
     pub dirty: bool,
     pub queued: u64,
+    /// Tool cards the user has explicitly folded (`true`) or opened
+    /// (`false`), keyed by the card's tool id. Absent means the card
+    /// follows its phase: open while running, folded once settled.
+    pub tool_collapsed: BTreeMap<String, bool>,
 }
 
 impl App {
@@ -279,7 +299,28 @@ impl App {
             quit: false,
             dirty: true,
             queued: 0,
+            tool_collapsed: BTreeMap::new(),
         }
+    }
+
+    /// Whether `tool`'s card is folded right now: the user's explicit
+    /// choice when they made one, else open while the call runs and folded
+    /// once it settles.
+    pub fn tool_collapsed(&self, tool: &Tool) -> bool {
+        self.tool_collapsed
+            .get(&tool.id)
+            .copied()
+            .unwrap_or(tool.tool_status() != ToolPhase::Running)
+    }
+
+    /// Records the user's fold choice for the tool card `id` and marks the
+    /// view dirty so the next render carries it.
+    pub fn set_tool_collapsed(&mut self, id: &str, collapsed: bool) {
+        if id.is_empty() || self.tool_collapsed.get(id) == Some(&collapsed) {
+            return;
+        }
+        self.tool_collapsed.insert(id.to_string(), collapsed);
+        self.dirty = true;
     }
 
     pub fn context_percent(&self) -> f64 {
@@ -305,6 +346,7 @@ impl App {
         blocks: Vec<Block>,
         error: Option<String>,
         aborted: Option<bool>,
+        now_ms: u64,
     ) {
         let streaming = aborted.is_none();
         let aborted = aborted.unwrap_or(false);
@@ -313,6 +355,8 @@ impl App {
             streaming: is_streaming,
             error: existing_error,
             aborted: existing_aborted,
+            started_at_ms,
+            settled_at_ms,
         }) = self.entries.iter_mut().rev().find(|entry| {
             matches!(
                 entry,
@@ -326,12 +370,20 @@ impl App {
             *is_streaming = streaming;
             *existing_error = error;
             *existing_aborted = aborted;
-        } else if !streaming {
+            if started_at_ms.is_none() {
+                *started_at_ms = Some(now_ms);
+            }
+            if !streaming {
+                *settled_at_ms = Some(now_ms);
+            }
+        } else {
             self.entries.push(Entry::Assistant {
                 blocks,
                 streaming,
                 error,
                 aborted,
+                started_at_ms: Some(now_ms),
+                settled_at_ms: (!streaming).then_some(now_ms),
             });
         }
         self.dirty = true;

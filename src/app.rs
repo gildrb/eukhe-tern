@@ -62,9 +62,14 @@ pub fn apply_frame(app: &mut App, frame: Frame, now_ms: u64) {
             app.streaming = false;
             app.dirty = true;
         }
-        Frame::MessageStart { message } => apply_message_start(app, &message),
+        Frame::MessageStart { message } => apply_message_start(app, &message, now_ms),
         Frame::MessageUpdate { message } => {
-            app.replace_streaming(blocks_of(&message), message.error_message.clone(), None);
+            app.replace_streaming(
+                blocks_of(&message),
+                message.error_message.clone(),
+                None,
+                now_ms,
+            );
             ensure_pending_tools(app, &message);
         }
         Frame::MessageEnd { message } => {
@@ -74,6 +79,7 @@ pub fn apply_frame(app: &mut App, frame: Frame, now_ms: u64) {
                     blocks_of(&message),
                     message.error_message.clone(),
                     Some(message.aborted()),
+                    now_ms,
                 );
             }
             ensure_pending_tools(app, &message);
@@ -171,9 +177,9 @@ fn ensure_pending_tools(app: &mut App, message: &AgentMessage) {
     }
 }
 
-fn apply_message_start(app: &mut App, message: &AgentMessage) {
+fn apply_message_start(app: &mut App, message: &AgentMessage, now_ms: u64) {
     match message.role.as_str() {
-        "assistant" => app.push_entry(Entry::assistant(message, true)),
+        "assistant" => app.push_entry(Entry::assistant_at(message, true, Some(now_ms), None)),
         "user" => app.push_entry(Entry::user(message.text())),
         _ => {}
     }
@@ -197,6 +203,7 @@ fn apply_response(app: &mut App, command: &str, success: bool, data: &Value, err
                     .iter()
                     .flat_map(entries_of_message)
                     .collect();
+                app.tool_collapsed.clear();
                 app.dirty = true;
             }
         }
@@ -233,6 +240,7 @@ fn apply_response(app: &mut App, command: &str, success: bool, data: &Value, err
         }
         "new_session" => {
             app.entries.clear();
+            app.tool_collapsed.clear();
             app.session_id.clear();
             app.session_name = None;
             app.note = None;
@@ -632,6 +640,7 @@ pub fn handle_msg(rpc: &mut Rpc, app: &mut App, msg: Msg) {
         Msg::OpenModel => open_models(rpc, app),
         Msg::SelectItem(item) => select_item(app, &item),
         Msg::ActivateItem(item) => activate_item(rpc, app, &item),
+        Msg::ToggleTool { id, collapsed } => app.set_tool_collapsed(&id, collapsed),
     }
 }
 
@@ -742,6 +751,7 @@ fn handle_slash(rpc: &mut Rpc, app: &mut App, command: &str) {
         }
         "clear" => {
             app.entries.clear();
+            app.tool_collapsed.clear();
             app.dirty = true;
         }
         "new" => send_simple(rpc, app, "new_session"),

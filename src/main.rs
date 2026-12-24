@@ -73,6 +73,9 @@ fn run() -> Result<(), String> {
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| ".".to_string());
     let mut app = App::new(cwd);
+    if let Err(error) = session.stylesheet(surface, "theme", Some(eukhe_tern::theme::STYLESHEET)) {
+        app.set_note(format!("failed to install stylesheet: {error}"));
+    }
     // The session is starting until the first `get_state` lands; the phase
     // is what turns the editor's `typeahead` off.
     let mut phase = mobile::Phase::Starting;
@@ -127,6 +130,26 @@ fn run() -> Result<(), String> {
             Ok(Some(Input::Event(Event::Send(send)))) => {
                 submit_text(&mut rpc, &mut app, send.text);
             }
+            Ok(Some(Input::Event(Event::Toggle(toggle)))) => {
+                if toggle.sf.as_deref().is_none_or(|sf| sf == surface_id) {
+                    // A tool card in `main` carries its tool id as `key`, so
+                    // Tern's node id is `main.<key>`. Nested toggles (an
+                    // agent row inside a tool body) have a longer path and
+                    // must not flip the outer card.
+                    let key = toggle.key.as_ref().and_then(|value| value.as_str());
+                    if let Some(key) = key.filter(|key| toggle.id == format!("main.{key}")) {
+                        let collapsed = toggle.open.map_or(toggle.collapsed, |open| !open);
+                        handle_msg(
+                            &mut rpc,
+                            &mut app,
+                            Msg::ToggleTool {
+                                id: key.to_string(),
+                                collapsed,
+                            },
+                        );
+                    }
+                }
+            }
             Ok(Some(Input::Event(Event::Features(features_event)))) => {
                 // The list replaces the reply's wholesale; a phone
                 // attaching or detaching changes it mid-session.
@@ -140,6 +163,9 @@ fn run() -> Result<(), String> {
                     break;
                 }
                 app.dirty = true;
+            }
+            Ok(Some(Input::Event(Event::Error(error)))) => {
+                app.set_note(format!("Tern: {}", error.msg));
             }
             Ok(Some(Input::Event(Event::Resize(_) | Event::Theme(_) | Event::Motion(_)))) => {
                 app.dirty = true;

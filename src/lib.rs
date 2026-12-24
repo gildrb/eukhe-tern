@@ -12,4 +12,5 @@ pub mod model;
 pub mod paste;
 pub mod protocol;
 pub mod rpc;
+pub mod theme;
 pub mod view;

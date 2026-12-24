@@ -1,8 +1,8 @@
 use serde_json::{json, Value};
 use tern_sdk::ui::{
-    self, AgentStatus, Align, Anchor, BadgeSpec, ChecklistItem, ChecklistMode, ElapsedFormat, Gap,
-    ItemStatus, MeterStyle, Node, OverlaySize, Phase as ChecklistPhase, RuleVariant, Span,
-    SpinnerStyle, Status, TargetKind, Text, Tone, ToolFrame, ToolPreview, View,
+    self, AgentStatus, Align, Anchor, BadgeSpec, CardVariant, ChecklistItem, ChecklistMode,
+    ElapsedFormat, Gap, ItemStatus, MeterStyle, Node, OverlaySize, Phase as ChecklistPhase,
+    RuleVariant, Span, SpinnerStyle, Status, TargetKind, Text, Tone, ToolFrame, ToolPreview, View,
 };
 
 use crate::autocomplete::{CompletionKind, COMMANDS};
@@ -69,6 +69,7 @@ fn now_ms() -> u64 {
 }
 
 fn welcome(app: &App) -> Node<Msg> {
+    let project = leaf_dir(&app.cwd);
     let mark = ui::col()
         .key("mark")
         .role("omp.welcome.mark")
@@ -98,64 +99,127 @@ fn welcome(app: &App) -> Node<Msg> {
                 .tone(Tone::Accent),
         )
         .child(mark);
+    let question = ui::text(format!("What should we build in {project}?"))
+        .key("question")
+        .role("omp.welcome.question")
+        .prop("wrap", "word")
+        .prop("align", "center");
+    let chips = ui::row()
+        .key("chips")
+        .role("omp.welcome.chips")
+        .gap(Gap::Sm)
+        .align(Align::Center)
+        .child(
+            ui::row()
+                .key("project")
+                .role("omp.welcome.project")
+                .gap(Gap::Xs)
+                .align(Align::Center)
+                .title(format!("Workspace: {}", app.cwd))
+                .child(ui::icon("folder").key("icon"))
+                .child(ui::text(project).key("name").prop("wrap", "none")),
+        );
+    let tip = ui::row()
+        .key("tip")
+        .role("omp.welcome.tip")
+        .gap(Gap::Sm)
+        .align(Align::Center)
+        .child(
+            ui::icon("lightbulb")
+                .key("icon")
+                .role("omp.welcome.tip-icon")
+                .tone(Tone::Muted),
+        )
+        .child(
+            ui::text("Type / for commands · @ for files")
+                .key("text")
+                .role("omp.welcome.tip-text")
+                .tone(Tone::Muted)
+                .prop("wrap", "word"),
+        );
     ui::card()
         .key("welcome")
         .role("omp.welcome")
         .prop("chatPart", "welcome")
-        .child(lockup)
+        .variant(CardVariant::Bare)
         .child(
-            ui::row()
-                .key("tip")
-                .role("omp.welcome.tip")
-                .gap(Gap::Sm)
-                .align(Align::Start)
-                .child(
-                    ui::icon("lightbulb")
-                        .key("icon")
-                        .role("omp.welcome.tip-icon"),
-                )
-                .child(
-                    ui::text(format!("{} · Type / for commands · @ for files", app.model))
-                        .key("text")
-                        .role("omp.welcome.tip-text")
-                        .prop("wrap", "word"),
-                ),
+            ui::col()
+                .key("hero")
+                .role("omp.welcome.hero")
+                .align(Align::Center)
+                .gap(Gap::Md)
+                .child(lockup)
+                .child(question)
+                .child(chips)
+                .child(tip),
         )
         .into()
 }
 
 /// The transcript's blocks, in order, as `main`'s children.
 ///
-/// A turn is a prompt block, the reply column and the tool cards beside it.
-/// The tools are siblings of the reply, not its children: Tern's fold engine
-/// reads `main`'s children for the work a run holds, so a tool inside the
-/// reply column would never fold into a run.
+/// A turn is a prompt block, thought-only replies, the tool cards beside
+/// them and the answer reply. Thoughts live in their own reply so Tern's
+/// fold engine reads them as a "thought" step; tools are siblings of the
+/// reply in `main` (a tool inside a reply column never folds), and the
+/// tools a message announced sit before its answer so a thinking + text +
+/// call turn folds into one run head rather than two.
 fn transcript_nodes(app: &App, now_ms: u64) -> Vec<Node<Msg>> {
-    app.entries
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| match entry {
-            Entry::User(text) => user_node(text),
-            Entry::Notice(text) => note_node(text, Tone::Muted),
+    let entries = &app.entries;
+    let mut nodes = Vec::new();
+    let mut index = 0;
+    while index < entries.len() {
+        match &entries[index] {
+            Entry::User(text) => nodes.push(user_node(index, text)),
+            Entry::Notice(text) => nodes.push(note_node(index, text, Tone::Muted)),
+            Entry::Tool(tool) => {
+                nodes.push(tool_node(tool, app.tool_collapsed(tool), now_ms));
+            }
             Entry::Assistant {
                 blocks,
                 streaming,
                 error,
                 aborted,
-            } => ui::col()
-                .key(format!("reply-{index}"))
-                .role("omp.assistant")
-                .prop("chatPart", "reply")
-                .prop("interrupted", aborted)
-                .children(assistant_nodes(blocks, *streaming, error.as_deref()))
-                .into(),
-            Entry::Tool(tool) => tool_node(tool, now_ms),
-        })
-        .collect()
+                started_at_ms,
+                settled_at_ms,
+            } => {
+                if let Some(thought) = thought_reply_node(
+                    index,
+                    blocks,
+                    *streaming,
+                    *started_at_ms,
+                    *settled_at_ms,
+                    now_ms,
+                ) {
+                    nodes.push(thought);
+                }
+                let mut next = index + 1;
+                while let Some(Entry::Tool(tool)) = entries.get(next) {
+                    nodes.push(tool_node(tool, app.tool_collapsed(tool), now_ms));
+                    next += 1;
+                }
+                if let Some(reply) = reply_node(
+                    index,
+                    blocks,
+                    *streaming,
+                    error.as_deref(),
+                    *aborted,
+                    *started_at_ms,
+                ) {
+                    nodes.push(reply);
+                }
+                index = next;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    nodes
 }
 
-fn user_node(text: &str) -> Node<Msg> {
+fn user_node(index: usize, text: &str) -> Node<Msg> {
     ui::card()
+        .key(format!("user-{index}"))
         .role("omp.user")
         .tone(Tone::User)
         .prop("chatPart", "prompt")
@@ -163,23 +227,96 @@ fn user_node(text: &str) -> Node<Msg> {
         .into()
 }
 
-fn assistant_nodes(blocks: &[Block], streaming: bool, error: Option<&str>) -> Vec<Node<Msg>> {
-    let mut nodes: Vec<Node<Msg>> = blocks
+/// A reply holding only thoughts: Tern's fold engine reads it as a thought
+/// step of its own, carrying the reply's `at` and each thought's `took`.
+fn thought_reply_node(
+    index: usize,
+    blocks: &[Block],
+    streaming: bool,
+    started_at_ms: Option<u64>,
+    settled_at_ms: Option<u64>,
+    now_ms: u64,
+) -> Option<Node<Msg>> {
+    let thoughts: Vec<&str> = blocks
         .iter()
         .filter_map(|block| match block {
-            Block::Thinking(text) if !text.trim().is_empty() => {
-                Some(thinking_section(text, streaming))
-            }
-            Block::Text(text) if !text.trim().is_empty() => {
-                Some(ui::md(text.clone()).stream(streaming).into())
-            }
+            Block::Thinking(text) if !text.trim().is_empty() => Some(text.as_str()),
             _ => None,
+        })
+        .collect();
+    if thoughts.is_empty() {
+        return None;
+    }
+    let total = match (started_at_ms, settled_at_ms) {
+        (Some(start), Some(end)) => Some(end.saturating_sub(start)),
+        _ => None,
+    };
+    let sections: Vec<Node<Msg>> = thoughts
+        .iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let live = streaming && i + 1 == thoughts.len();
+            // The chain sums its sections' `took`; put the message's whole
+            // duration on the first so the sum is not multiplied.
+            let took = if live {
+                None
+            } else if i == 0 {
+                total
+            } else {
+                Some(0)
+            };
+            thinking_section(text, live, took, started_at_ms, now_ms)
+        })
+        .collect();
+    let mut node = ui::col()
+        .key(format!("thought-{index}"))
+        .role("omp.assistant")
+        .prop("chatPart", "reply")
+        .children(sections);
+    if let Some(start) = started_at_ms {
+        node = node.prop("at", start);
+    }
+    if let Some(total) = total {
+        node = node.prop("took", total);
+    }
+    Some(node.into())
+}
+
+/// The answer reply: its text blocks as Markdown, plus a failed request's
+/// card. An empty reply (a tool-only message) renders nothing so the fold
+/// carries the tools into one run.
+fn reply_node(
+    index: usize,
+    blocks: &[Block],
+    streaming: bool,
+    error: Option<&str>,
+    aborted: bool,
+    started_at_ms: Option<u64>,
+) -> Option<Node<Msg>> {
+    let texts: Vec<&str> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Text(text) if !text.trim().is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    if texts.is_empty() && error.is_none() {
+        return None;
+    }
+    let last = texts.len().saturating_sub(1);
+    let mut children: Vec<Node<Msg>> = texts
+        .iter()
+        .enumerate()
+        .map(|(i, text)| {
+            ui::md((*text).to_string())
+                .stream(streaming && i == last)
+                .into()
         })
         .collect();
     if let Some(error) = error {
         // A failed request is its own card; an abort stays a property of
         // the assistant column (`interrupted`).
-        nodes.push(
+        children.push(
             ui::card()
                 .role("omp.error")
                 .tone(Tone::Error)
@@ -188,20 +325,31 @@ fn assistant_nodes(blocks: &[Block], streaming: bool, error: Option<&str>) -> Ve
                 .into(),
         );
     }
-    if nodes.is_empty() {
-        nodes.push(
-            ui::text(if streaming { "…" } else { "(empty reply)" })
-                .tone(Tone::Muted)
-                .into(),
-        );
+    let mut node = ui::col()
+        .key(format!("reply-{index}"))
+        .role("omp.assistant")
+        .prop("chatPart", "reply")
+        .prop("interrupted", aborted)
+        .children(children);
+    if let Some(start) = started_at_ms {
+        node = node.prop("at", start);
     }
-    nodes
+    Some(node.into())
 }
 
 /// The thinking disclosure: a live run spins and clocks; a settled one
-/// folds behind a plain label.
-fn thinking_section(text: &str, live: bool) -> Node<Msg> {
+/// folds behind a plain label. `took` feeds Tern's work-fold timing.
+fn thinking_section(
+    text: &str,
+    live: bool,
+    took: Option<u64>,
+    started_at_ms: Option<u64>,
+    now_ms: u64,
+) -> Node<Msg> {
     let head: Node<Msg> = if live {
+        let age = started_at_ms
+            .map(|start| now_ms.saturating_sub(start) as i64)
+            .unwrap_or(0);
         ui::row()
             .gap(Gap::Sm)
             .align(Align::Center)
@@ -211,12 +359,12 @@ fn thinking_section(text: &str, live: bool) -> Node<Msg> {
                     .tone(Tone::Accent),
             )
             .child(ui::text("Thinking…"))
-            .child(ui::elapsed().age(0))
+            .child(ui::elapsed().age(age))
             .into()
     } else {
         ui::text("Thought").into()
     };
-    ui::section()
+    let mut node = ui::section()
         .role(if live {
             "omp.thinking.live"
         } else {
@@ -226,8 +374,14 @@ fn thinking_section(text: &str, live: bool) -> Node<Msg> {
         .collapsible(true)
         .collapsed(!live)
         .prop("chatPart", "thought")
-        .child(ui::md(text.to_string()))
-        .into()
+        .child(ui::md(text.to_string()).stream(live));
+    if live {
+        node = node.prop("live", true);
+    }
+    if let Some(took) = took {
+        node = node.prop("took", took);
+    }
+    node.into()
 }
 
 /// The card status for a call's settled phase (tool-cards §2), derived once
@@ -394,12 +548,7 @@ fn tool_head(tool: &Tool) -> ToolHeadView {
     }
 }
 
-fn path_head(
-    title: &str,
-    tool: &Tool,
-    preview: BodyPreview,
-    inline: bool,
-) -> ToolHeadView {
+fn path_head(title: &str, tool: &Tool, preview: BodyPreview, inline: bool) -> ToolHeadView {
     ToolHeadView {
         title: title.to_string(),
         target: tool_path(tool),
@@ -454,7 +603,7 @@ fn args_summary(args: &Value) -> String {
     raw.chars().take(160).collect::<String>().replace('\n', " ")
 }
 
-fn tool_node(tool: &Tool, now_ms: u64) -> Node<Msg> {
+fn tool_node(tool: &Tool, collapsed: bool, now_ms: u64) -> Node<Msg> {
     let phase = tool.tool_status();
     let head = tool_head(tool);
     let body = tool_body(tool, &head, now_ms);
@@ -475,8 +624,9 @@ fn tool_node(tool: &Tool, now_ms: u64) -> Node<Msg> {
             ToolFrame::Card
         })
         .collapsible(!body.is_empty())
-        // A live call streams its body open; everything settled folds.
-        .collapsed(phase != ToolPhase::Running);
+        // The user's toggle wins; otherwise a live call streams its body
+        // open and everything settled folds.
+        .collapsed(collapsed);
     if let Some(target) = head.target {
         node = node.target(target);
     }
@@ -501,6 +651,11 @@ fn tool_node(tool: &Tool, now_ms: u64) -> Node<Msg> {
     }
     if let Some(exit) = head.exit {
         node = node.exit(exit);
+    }
+    // The program's clock for Tern's fold engine: a run's duration is the
+    // last step's `at` plus its `took`, or the answer's `at` past it.
+    if let Some(start) = tool.started_at_ms {
+        node = node.prop("at", start);
     }
     if !body.is_empty() {
         node = match head.preview {
@@ -536,14 +691,18 @@ fn tool_body(tool: &Tool, head: &ToolHeadView, now_ms: u64) -> Vec<Node<Msg>> {
             if source.trim().is_empty() {
                 ansi_body(tool)
             } else {
-                let mut code = ui::code(source).numbers(true).wrap(true);
+                let mut code = ui::code(source).wrap(true);
+                if !is_pre_numbered(&tool.output) {
+                    code = code.numbers(true);
+                }
                 if let Some(path) = tool_path(tool) {
                     code = code.path(path);
                 }
                 vec![code.into()]
             }
         }
-        "write" => match arg_string(&tool.args, &["content"]).filter(|content| !content.is_empty()) {
+        "write" => match arg_string(&tool.args, &["content"]).filter(|content| !content.is_empty())
+        {
             Some(content) => {
                 let mut code = ui::code(content).numbers(true).wrap(true);
                 if let Some(path) = tool_path(tool) {
@@ -567,7 +726,8 @@ fn tool_body(tool: &Tool, head: &ToolHeadView, now_ms: u64) -> Vec<Node<Msg>> {
                 .collect(),
             _ => ansi_body(tool),
         },
-        "glob" | "find" | "grep" | "search" => file_list(tool),
+        "glob" | "find" => file_list(tool),
+        "grep" | "search" => ansi_body(tool),
         "task" => vec![agent_node(tool)],
         "todo" => todo_body(tool),
         name if name.starts_with("mcp") => json_body(tool),
@@ -583,6 +743,17 @@ fn ansi_body(tool: &Tool) -> Vec<Node<Msg>> {
     } else {
         vec![ui::ansi(tool.output.clone()).into()]
     }
+}
+
+/// Eukhe's read output already carries its hashline header and `N:` line
+/// prefixes; Tern's `numbers` would add a second column over them.
+fn is_pre_numbered(content: &str) -> bool {
+    content
+        .lines()
+        .map(str::trim_start)
+        .find(|line| !line.is_empty() && !line.starts_with('['))
+        .and_then(|line| line.split_once(':'))
+        .is_some_and(|(number, _)| !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit()))
 }
 
 /// A listed path as spans: the directory muted, the file name strong.
@@ -608,9 +779,16 @@ fn file_list(tool: &Tool) -> Vec<Node<Msg>> {
     if lines.is_empty() {
         return ansi_body(tool);
     }
-    let mut list = ui::col().key("files").role("omp.tool.files").prop("gap", "none");
+    let mut list = ui::col()
+        .key("files")
+        .role("omp.tool.files")
+        .prop("gap", "none");
     for line in lines {
-        let icon = if line.ends_with('/') { "folder" } else { "file" };
+        let icon = if line.ends_with('/') {
+            "folder"
+        } else {
+            "file"
+        };
         list = list.child(
             ui::row()
                 .role("omp.tool.file")
@@ -629,7 +807,11 @@ fn file_list(tool: &Tool) -> Vec<Node<Msg>> {
 /// elapsed time, muted facts).
 fn bash_body(tool: &Tool, head: &ToolHeadView, now_ms: u64) -> Vec<Node<Msg>> {
     let mut boxed: Vec<Node<Msg>> = Vec::new();
-    if let Some(command) = head.command.as_deref().filter(|command| !command.trim().is_empty()) {
+    if let Some(command) = head
+        .command
+        .as_deref()
+        .filter(|command| !command.trim().is_empty())
+    {
         boxed.push(
             ui::code(command.trim_end())
                 .key("input")
@@ -827,8 +1009,9 @@ fn json_body(tool: &Tool) -> Vec<Node<Msg>> {
     }
 }
 
-fn note_node(text: &str, tone: Tone) -> Node<Msg> {
+fn note_node(index: usize, text: &str, tone: Tone) -> Node<Msg> {
     ui::rule()
+        .key(format!("note-{index}"))
         .variant(RuleVariant::Note)
         .label(text.to_string())
         .tone(tone)
@@ -865,6 +1048,7 @@ fn dock_nodes(app: &App, phase: mobile::Phase, layout: &mobile::LayoutPolicy) ->
         ui::col()
             .key("composer")
             .child(composer_column(app, phase))
+            .child(composer_context_strip(app))
             .into(),
     );
     rows
@@ -902,26 +1086,8 @@ fn composer_column(app: &App, phase: mobile::Phase) -> Node<Msg> {
         .role("omp.editor")
         .prop("composerPart", "composer")
         .prop("markdown", true)
-        .prop("foldUnfocused", true);
-    if app.context_window > 0 {
-        let share = app.context_percent() / 100.0;
-        column = column.child(
-            ui::meter()
-                .key("context")
-                .role("omp.composer.context")
-                .style(MeterStyle::Bar)
-                .value(share.clamp(0.0, 1.0))
-                .label(format!("{:.0}%", app.context_percent()))
-                .total(compact_count(app.context_window))
-                .prop("thresholds", json!({"warn": 0.6, "bad": 0.85}))
-                .title(format!(
-                    "Context {:.0}% used\n{} of {} tokens",
-                    app.context_percent(),
-                    compact_count(app.context_tokens),
-                    compact_count(app.context_window)
-                )),
-        );
-    }
+        .prop("foldUnfocused", true)
+        .gap(Gap::Sm);
     column = column.child(chips_row(app));
     // The focused editor's own props, decided once from the phase and the
     // draft: `typeahead` while the session starts, `sendable` once there
@@ -949,6 +1115,34 @@ fn composer_column(app: &App, phase: mobile::Phase) -> Node<Msg> {
             ),
     );
     column.child(composer_bar(app)).into()
+}
+
+/// The slim strip under the composer card, mirroring Local Studio's
+/// `ThreadContextStrip`: where this session lives on disk and its name.
+fn composer_context_strip(app: &App) -> Node<Msg> {
+    let mut strip = ui::row()
+        .key("context-strip")
+        .role("omp.composer.context-strip")
+        .gap(Gap::Sm)
+        .align(Align::Center)
+        .child(ui::icon("folder").key("icon").tone(Tone::Muted))
+        .child(
+            ui::text(app.cwd.clone())
+                .key("cwd")
+                .role("omp.composer.cwd")
+                .tone(Tone::Muted)
+                .prop("wrap", "none"),
+        );
+    if let Some(name) = app.session_name.as_deref().filter(|name| !name.is_empty()) {
+        strip = strip.child(
+            ui::text(name.to_string())
+                .key("session")
+                .role("omp.composer.session")
+                .tone(Tone::Muted)
+                .prop("wrap", "none"),
+        );
+    }
+    strip.into()
 }
 
 /// The attachment band: one card per chip, hidden while empty. An image
@@ -1039,33 +1233,69 @@ fn model_chip(app: &App) -> Node<Msg> {
         .into()
 }
 
+fn project_chip(app: &App) -> Node<Msg> {
+    ui::row()
+        .key("project")
+        .role("omp.composer.project")
+        .align(Align::Center)
+        .gap(Gap::Xs)
+        .title(format!("Workspace: {}", app.cwd))
+        .child(ui::icon("folder").key("icon"))
+        .child(
+            ui::text(leaf_dir(&app.cwd))
+                .key("name")
+                .prop("wrap", "none"),
+        )
+        .into()
+}
+
+fn context_meter(app: &App) -> Node<Msg> {
+    let share = app.context_percent() / 100.0;
+    ui::meter()
+        .key("context")
+        .role("omp.composer.context")
+        .style(MeterStyle::Bar)
+        .value(share.clamp(0.0, 1.0))
+        .label(format!("{:.0}%", app.context_percent()))
+        .total(compact_count(app.context_window))
+        .prop("thresholds", json!({"warn": 0.6, "bad": 0.85}))
+        .title(format!(
+            "Context {:.0}% used\n{} of {} tokens",
+            app.context_percent(),
+            compact_count(app.context_tokens),
+            compact_count(app.context_window)
+        ))
+        .into()
+}
+
 fn composer_bar(app: &App) -> Node<Msg> {
     let mut bar = ui::row()
         .key("bar")
         .role("omp.composer.bar")
         .prop("composerPart", "bar")
+        .prop("hostChips", json!([]))
         .align(Align::Center)
         .gap(Gap::Sm)
         .prop("responsive", true)
-        .child(model_chip(app));
+        .child(model_chip(app))
+        .child(project_chip(app));
     let mut extras = ui::status()
         .key("extras")
         .role("omp.composer.extras")
         .prop("composerPart", "extras")
         .grow(1.0)
         .transparent(true);
-    let fact = app
-        .session_name
-        .clone()
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| leaf_dir(&app.cwd));
+    let session = app.session_name.as_deref().unwrap_or("");
     extras = extras.child(
-        ui::seg(fact)
+        ui::seg(session.to_string())
             .key("session")
             .role("omp.composer.fact")
             .tone(Tone::Muted),
     );
     bar = bar.child(extras);
+    if app.context_window > 0 {
+        bar = bar.child(context_meter(app));
+    }
     if app.cost > 0.0 {
         bar = bar.child(
             ui::text(format!("${:.2}", app.cost))
@@ -1090,7 +1320,7 @@ fn composer_bar(app: &App) -> Node<Msg> {
             ui::kbd(["enter"])
                 .key("send")
                 .role("omp.composer.send")
-                .title("Send  ⏎")
+                .title("Send  Enter")
                 .on_click(Msg::Submit),
         );
     }
@@ -1118,7 +1348,7 @@ fn command_icon(name: &str) -> &'static str {
         "new" | "clear" | "quit" => "x",
         "help" => "help",
         "compact" => "shrink",
-        "session" | "sessions" | "export" => "document",
+        "session" | "sessions" | "export" => "doc",
         "agents" | "tasks" | "workflows" => "users",
         "skills" | "extensions" | "templates" | "packages" => "puzzle",
         "mcp" => "server",
