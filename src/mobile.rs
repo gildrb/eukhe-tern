@@ -261,16 +261,6 @@ pub enum ComposerLayout {
     InlineWorkingRow,
 }
 
-/// How an overlay — an ask, a settings or hook form — is presented.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OverlayPresentation {
-    /// A sheet with detents and finger-follow dismissal: the phone's
-    /// grammar for modal asks.
-    Sheet,
-    /// A centered card over a dimmed transcript.
-    CenteredCard,
-}
-
 /// Who echoes a keystroke into the composer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Echo {
@@ -305,10 +295,6 @@ pub struct LayoutPolicy {
     /// button: a phone has no keyboard, so a keycap alone is
     /// unreachable there; a window with keys keeps it.
     pub kbd_as_button: bool,
-    /// How overlays are presented: a phone answers from a sheet with
-    /// detents and finger-follow dismissal; a window takes the
-    /// centered card.
-    pub overlay: OverlayPresentation,
     /// What echoes a keystroke. Local echo survives only on a stated
     /// non-phone window in steady state: while starting, the
     /// terminal's `typeahead` owns the display; and a phone's window
@@ -329,11 +315,6 @@ pub fn layout_policy(features: &FeatureSet, phase: Phase) -> LayoutPolicy {
         },
         picker_tap: features.picker_tap == Feature::On,
         kbd_as_button: features.phone == Feature::On,
-        overlay: if features.phone == Feature::On {
-            OverlayPresentation::Sheet
-        } else {
-            OverlayPresentation::CenteredCard
-        },
         echo: if features.phone == Feature::Off && phase == Phase::Running {
             Echo::Program
         } else {

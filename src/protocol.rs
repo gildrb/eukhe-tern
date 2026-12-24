@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,6 +26,8 @@ pub enum Frame {
     },
     MessageUpdate {
         message: AgentMessage,
+        #[serde(default)]
+        output_tokens: Option<u64>,
     },
     MessageEnd {
         message: AgentMessage,
@@ -364,6 +368,19 @@ impl PromptCommand {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCost {
+    #[serde(default)]
+    pub input: f64,
+    #[serde(default)]
+    pub output: f64,
+    #[serde(default)]
+    pub cache_read: f64,
+    #[serde(default)]
+    pub cache_write: f64,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
@@ -371,6 +388,18 @@ pub struct ModelInfo {
     pub id: String,
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(default)]
+    pub cost: ModelCost,
+    #[serde(default)]
+    pub context_window: u64,
+    #[serde(default)]
+    pub max_tokens: u64,
+    #[serde(default)]
+    pub reasoning: bool,
+    #[serde(default)]
+    pub input: Vec<String>,
+    #[serde(default)]
+    pub thinking_level_map: BTreeMap<String, Option<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -402,6 +431,8 @@ pub struct SessionState {
     pub session_name: Option<String>,
     #[serde(default)]
     pub session_actions: Option<SessionActions>,
+    #[serde(default)]
+    pub auto_compaction_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -411,15 +442,25 @@ pub struct SessionActions {
     pub queued_count: u64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionStats {
+    #[serde(default)]
+    pub session_file: Option<String>,
     #[serde(default)]
     pub cost: f64,
     #[serde(default)]
     pub tokens: Option<TokenCounts>,
     #[serde(default)]
     pub context_usage: Option<ContextUsage>,
+    #[serde(default)]
+    pub user_messages: u64,
+    #[serde(default)]
+    pub assistant_messages: u64,
+    #[serde(default)]
+    pub tool_calls: u64,
+    #[serde(default)]
+    pub tool_results: u64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -429,6 +470,12 @@ pub struct TokenCounts {
     pub input: u64,
     #[serde(default)]
     pub output: u64,
+    #[serde(default)]
+    pub cache_read: u64,
+    #[serde(default)]
+    pub cache_write: u64,
+    #[serde(default)]
+    pub total: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]

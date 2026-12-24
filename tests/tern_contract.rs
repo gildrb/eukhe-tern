@@ -329,10 +329,9 @@ fn an_empty_chips_row_is_hidden() {
 fn layout_policy_tracks_the_terminal_word() {
     let mut features = features_of(&["tray", "picker-tap", "hold"]);
     let layout = mobile::layout_policy(&features, mobile::Phase::Running);
-    assert_eq!(layout.composer, mobile::ComposerLayout::Tray);
+    assert!(layout.composer == mobile::ComposerLayout::Tray);
     assert!(layout.picker_tap);
     assert!(layout.kbd_as_button);
-    assert_eq!(layout.overlay, mobile::OverlayPresentation::Sheet);
     assert_eq!(layout.echo, mobile::Echo::NoLocalEcho);
 
     // A `features` event replaces the list wholesale: the phone detached.
@@ -340,7 +339,6 @@ fn layout_policy_tracks_the_terminal_word() {
     let layout = mobile::layout_policy(&features, mobile::Phase::Running);
     assert_eq!(layout.composer, mobile::ComposerLayout::InlineWorkingRow);
     assert!(!layout.picker_tap);
-    assert_eq!(layout.overlay, mobile::OverlayPresentation::CenteredCard);
     assert_eq!(layout.echo, mobile::Echo::Program);
 
     // While starting, the terminal's typeahead owns the echo either way.
@@ -367,7 +365,8 @@ fn a_phone_terminal_gets_the_tray_and_sheets() {
     let text = wire_at(&app, &features, mobile::Phase::Running, 0);
     assert!(text.contains("\"role\":\"omp.tray\""), "{text}");
     assert!(text.contains("\"chatPart\":\"working\""), "{text}");
-    assert!(text.contains("\"size\":\"full\""), "{text}");
+    // Panels keep omp's own landed size (lg) on every window.
+    assert!(text.contains("\"size\":\"lg\""), "{text}");
     // The editor keeps no typeahead once running.
     assert!(!text.contains("\"typeahead\":true"), "{text}");
 }

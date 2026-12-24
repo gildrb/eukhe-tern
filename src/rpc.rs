@@ -13,9 +13,13 @@ pub struct Rpc {
     next_id: u64,
 }
 
+pub fn binary() -> String {
+    std::env::var("EUKHE_BIN").unwrap_or_else(|_| "eukhe".to_string())
+}
+
 impl Rpc {
     pub fn start(args: &[String], waker: Option<Waker>) -> Result<Self, String> {
-        let bin = std::env::var("EUKHE_BIN").unwrap_or_else(|_| "eukhe".to_string());
+        let bin = binary();
         let mut child = Command::new(bin)
             .arg("--mode")
             .arg("rpc")

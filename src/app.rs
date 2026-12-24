@@ -4,7 +4,8 @@ use tern_sdk::Key;
 
 use crate::autocomplete;
 use crate::model::{
-    blocks_of, pending_tools, App, Attachment, Entry, ModelChoice, Msg, Overlay, Tool, ToolStatus,
+    blocks_of, clamped_level, pending_tools, App, Attachment, Entry, ModelChoice, ModelPickerState,
+    Msg, Overlay, Tool, ToolStatus,
 };
 use crate::paste::{self, PasteController, Transition};
 use crate::protocol::{
@@ -53,23 +54,33 @@ pub fn apply_frame(app: &mut App, frame: Frame, now_ms: u64) {
             success,
             data,
             error,
-        } => apply_response(app, &command, success, &data, error.as_deref()),
+        } => apply_response(app, &command, success, &data, error.as_deref(), now_ms),
         Frame::AgentStart => {
             app.streaming = true;
+            app.turn_started_at_ms = Some(now_ms);
+            app.reset_rate();
             app.dirty = true;
         }
         Frame::AgentEnd => {
             app.streaming = false;
+            app.turn_started_at_ms = None;
+            app.reset_rate();
             app.dirty = true;
         }
         Frame::MessageStart { message } => apply_message_start(app, &message, now_ms),
-        Frame::MessageUpdate { message } => {
+        Frame::MessageUpdate {
+            message,
+            output_tokens,
+        } => {
             app.replace_streaming(
                 blocks_of(&message),
                 message.error_message.clone(),
                 None,
                 now_ms,
             );
+            if let Some(tokens) = output_tokens {
+                app.record_output_rate(now_ms, tokens);
+            }
             ensure_pending_tools(app, &message);
         }
         Frame::MessageEnd { message } => {
@@ -81,6 +92,7 @@ pub fn apply_frame(app: &mut App, frame: Frame, now_ms: u64) {
                     Some(message.aborted()),
                     now_ms,
                 );
+                app.needs_stats_refresh = true;
             }
             ensure_pending_tools(app, &message);
             app.dirty = true;
@@ -155,6 +167,7 @@ pub fn apply_frame(app: &mut App, frame: Frame, now_ms: u64) {
         Frame::CompactionStart => app.set_note("Compacting context...".to_string()),
         Frame::CompactionEnd => {
             app.note = None;
+            app.needs_stats_refresh = true;
             app.dirty = true;
         }
         Frame::AutoRetryStart { error_message } => {
@@ -185,7 +198,14 @@ fn apply_message_start(app: &mut App, message: &AgentMessage, now_ms: u64) {
     }
 }
 
-fn apply_response(app: &mut App, command: &str, success: bool, data: &Value, error: Option<&str>) {
+fn apply_response(
+    app: &mut App,
+    command: &str,
+    success: bool,
+    data: &Value,
+    error: Option<&str>,
+    now_ms: u64,
+) {
     if !success {
         app.set_note(error.unwrap_or("request failed").to_string());
         return;
@@ -204,12 +224,16 @@ fn apply_response(app: &mut App, command: &str, success: bool, data: &Value, err
                     .flat_map(entries_of_message)
                     .collect();
                 app.tool_collapsed.clear();
+                if let Some(notice) = app.pending_notice.take() {
+                    app.entries.push(Entry::Notice(notice));
+                }
                 app.dirty = true;
             }
         }
         "get_session_stats" => {
             if let Some(stats) = decode::<SessionStats>(data) {
                 apply_stats(app, stats);
+                app.stats_updated_at_ms = Some(now_ms);
             }
         }
         "get_commands" => {
@@ -219,14 +243,13 @@ fn apply_response(app: &mut App, command: &str, success: bool, data: &Value, err
             }
         }
         "get_available_models" => {
-            let models: Vec<ModelChoice> = decode::<ModelsData>(data)
+            app.models = decode::<ModelsData>(data)
                 .map(|models| models.models.iter().map(ModelChoice::from).collect())
                 .unwrap_or_default();
-            app.models = models.clone();
-            app.overlay = Some(Overlay::Model {
-                models,
-                selected: 0,
-            });
+            if let Some(Overlay::Model(picker)) = app.overlay.as_mut() {
+                picker.loading = false;
+            }
+            app.settle_picker_selection();
             app.note = None;
             app.dirty = true;
         }
@@ -235,7 +258,19 @@ fn apply_response(app: &mut App, command: &str, success: bool, data: &Value, err
             app.note = None;
             if let Some(model) = decode::<ModelInfo>(data) {
                 apply_model(app, &model);
+                if let Some(choice) = app.current_model() {
+                    if let Some(level) = clamped_level(&choice.thinking_levels, &app.thinking) {
+                        app.thinking = level;
+                    }
+                }
             }
+            app.dirty = true;
+        }
+        "cycle_thinking_level" => {
+            if let Some(level) = data.get("level").and_then(Value::as_str) {
+                app.thinking = level.to_string();
+            }
+            app.note = None;
             app.dirty = true;
         }
         "new_session" => {
@@ -267,6 +302,9 @@ fn apply_state(app: &mut App, state: SessionState) {
     if let Some(session_id) = state.session_id {
         app.session_id = session_id;
     }
+    if let Some(auto_compaction) = state.auto_compaction_enabled {
+        app.auto_compaction = auto_compaction;
+    }
     app.session_name = state.session_name;
     if let Some(actions) = state.session_actions {
         app.queued = actions.queued_count;
@@ -275,20 +313,29 @@ fn apply_state(app: &mut App, state: SessionState) {
 }
 
 fn apply_model(app: &mut App, model: &ModelInfo) {
+    app.model_id = model.id.clone();
     app.model = model.name.clone().unwrap_or_else(|| model.id.clone());
     app.provider = model.provider.clone();
 }
 
 fn apply_stats(app: &mut App, stats: SessionStats) {
+    app.session_file = stats.session_file;
     app.cost = stats.cost;
     if let Some(tokens) = stats.tokens {
         app.input_tokens = tokens.input;
         app.output_tokens = tokens.output;
+        app.cache_read = tokens.cache_read;
+        app.cache_write = tokens.cache_write;
+        app.total_tokens = tokens.total;
     }
     if let Some(context) = stats.context_usage {
         app.context_tokens = context.tokens;
         app.context_window = context.context_window;
     }
+    app.user_messages = stats.user_messages;
+    app.assistant_messages = stats.assistant_messages;
+    app.tool_calls = stats.tool_calls;
+    app.tool_results = stats.tool_results;
     app.dirty = true;
 }
 
@@ -455,6 +502,14 @@ pub fn handle_key(rpc: &mut Rpc, app: &mut App, key: &Key) {
         handle_overlay_key(rpc, app, key);
         return;
     }
+    if key.alt && key.name == "p" {
+        open_models(rpc, app);
+        return;
+    }
+    if key.shift && key.name == "tab" {
+        send_simple(rpc, app, "cycle_thinking_level");
+        return;
+    }
     if app.completion.is_some() {
         match key.name.as_str() {
             "up" => {
@@ -611,25 +666,129 @@ fn handle_ctrl(rpc: &mut Rpc, app: &mut App, name: &str) {
 }
 
 fn handle_overlay_key(rpc: &mut Rpc, app: &mut App, key: &Key) {
+    if matches!(app.overlay, Some(Overlay::Model(_))) {
+        handle_model_picker_key(rpc, app, key);
+        return;
+    }
     if key.name == "escape" || (key.ctrl && key.name == "c") {
         app.overlay = None;
         app.dirty = true;
         return;
     }
-    let Some(Overlay::Model { models, selected }) = app.overlay.as_mut() else {
+    if key.name == "r" && matches!(app.overlay, Some(Overlay::Usage)) {
+        send_simple(rpc, app, "get_session_stats");
+    }
+}
+
+fn clear_picker_query(app: &mut App) {
+    if let Some(Overlay::Model(picker)) = app.overlay.as_mut() {
+        picker.query.clear();
+    }
+    app.settle_picker_selection();
+    app.dirty = true;
+}
+
+fn cycle_picker_scope(app: &mut App, delta: isize) {
+    let mut scopes = vec!["all".to_string()];
+    scopes.extend(
+        app.provider_scopes()
+            .into_iter()
+            .map(|(_, provider, _)| format!("provider:{provider}")),
+    );
+    let Some(Overlay::Model(picker)) = app.overlay.as_ref() else {
         return;
     };
+    let current = scopes
+        .iter()
+        .position(|scope| *scope == picker.scope)
+        .unwrap_or(0) as isize;
+    let next = scopes[(current + delta).rem_euclid(scopes.len() as isize) as usize].clone();
+    if let Some(Overlay::Model(picker)) = app.overlay.as_mut() {
+        picker.scope = next;
+        picker.pending_level = None;
+    }
+    app.settle_picker_selection();
+    app.dirty = true;
+}
+
+fn handle_model_picker_key(rpc: &mut Rpc, app: &mut App, key: &Key) {
+    if key.ctrl && key.name == "c" {
+        app.overlay = None;
+        app.dirty = true;
+        return;
+    }
     match key.name.as_str() {
-        "up" => *selected = selected.saturating_sub(1),
-        "down" => *selected = (*selected + 1).min(models.len().saturating_sub(1)),
-        "enter" => {
-            let index = *selected;
-            pick_model(rpc, app, index);
+        "escape" => {
+            let has_query = matches!(app.overlay.as_ref(), Some(Overlay::Model(picker)) if !picker.query.is_empty());
+            if has_query {
+                clear_picker_query(app);
+            } else {
+                app.overlay = None;
+                app.dirty = true;
+            }
             return;
         }
-        _ => return,
+        "up" => {
+            app.move_picker_selection(-1);
+            return;
+        }
+        "down" => {
+            app.move_picker_selection(1);
+            return;
+        }
+        "enter" => {
+            if let Some(Overlay::Model(picker)) = app.overlay.as_ref() {
+                if let Some(selected) = picker.selected.clone() {
+                    pick_model_by_selector(rpc, app, &selected);
+                }
+            }
+            return;
+        }
+        "tab" => {
+            cycle_picker_scope(app, if key.shift { -1 } else { 1 });
+            return;
+        }
+        "left" => {
+            app.step_picker_level(-1);
+            return;
+        }
+        "right" => {
+            app.step_picker_level(1);
+            return;
+        }
+        "backspace" => {
+            if let Some(Overlay::Model(picker)) = app.overlay.as_mut() {
+                picker.query.pop();
+            }
+            app.settle_picker_selection();
+            app.dirty = true;
+            return;
+        }
+        _ => {}
     }
-    app.dirty = true;
+    if key.name == "paste" {
+        if let (Some(text), Some(Overlay::Model(picker))) =
+            (key.text.as_deref(), app.overlay.as_mut())
+        {
+            picker.query.push_str(text);
+        }
+        app.settle_picker_selection();
+        app.dirty = true;
+        return;
+    }
+    if key.ctrl && key.name == "u" {
+        clear_picker_query(app);
+        return;
+    }
+    if !key.ctrl && !key.alt && !key.meta {
+        if let Some(text) = key.typed() {
+            if let Some(Overlay::Model(picker)) = app.overlay.as_mut() {
+                picker.query.push_str(text);
+            }
+            app.settle_picker_selection();
+            app.dirty = true;
+        }
+    }
 }
 
 pub fn handle_msg(rpc: &mut Rpc, app: &mut App, msg: Msg) {
@@ -638,8 +797,21 @@ pub fn handle_msg(rpc: &mut Rpc, app: &mut App, msg: Msg) {
         Msg::Submit => submit(rpc, app),
         Msg::Stop => stop_turn(rpc, app),
         Msg::OpenModel => open_models(rpc, app),
+        Msg::OpenUsage => open_usage(rpc, app),
+        Msg::OpenContext => open_context(rpc, app),
+        Msg::CloseOverlay => {
+            app.overlay = None;
+            app.dirty = true;
+        }
+        Msg::CycleThinking => send_simple(rpc, app, "cycle_thinking_level"),
+        Msg::RefreshStats => send_simple(rpc, app, "get_session_stats"),
+        Msg::PickerSelect(item) => select_picker_model(app, &item),
+        Msg::PickerActivate(item) => pick_model_by_selector(rpc, app, &item),
+        Msg::PickerScope(scope) => set_picker_scope(app, &scope),
+        Msg::PickerLevel(level) => set_picker_level(app, &level),
+        Msg::ClearPickerQuery => clear_picker_query(app),
         Msg::SelectItem(item) => select_item(app, &item),
-        Msg::ActivateItem(item) => activate_item(rpc, app, &item),
+        Msg::ActivateItem(item) => activate_item(app, &item),
         Msg::ToggleTool { id, collapsed } => app.set_tool_collapsed(&id, collapsed),
     }
 }
@@ -652,20 +824,90 @@ fn stop_turn(rpc: &mut Rpc, app: &mut App) {
 
 fn open_models(rpc: &mut Rpc, app: &mut App) {
     app.completion = None;
+    let loading = app.models.is_empty();
+    app.overlay = Some(Overlay::Model(ModelPickerState::new(
+        app.current_selector(),
+        loading,
+    )));
+    app.settle_picker_selection();
     send(rpc, app, "get_available_models", Map::new());
-    app.note = Some("loading models".to_string());
+    app.note = None;
     app.dirty = true;
+}
+
+fn open_usage(rpc: &mut Rpc, app: &mut App) {
+    app.completion = None;
+    app.overlay = Some(Overlay::Usage);
+    send(rpc, app, "get_session_stats", Map::new());
+    app.dirty = true;
+}
+
+fn open_context(rpc: &mut Rpc, app: &mut App) {
+    app.completion = None;
+    app.overlay = Some(Overlay::Context);
+    send(rpc, app, "get_session_stats", Map::new());
+    app.dirty = true;
+}
+
+/// Asks the backend for the session stats once a batch folded a finished
+/// message or compaction.
+pub fn refresh_stats_if_needed(rpc: &mut Rpc, app: &mut App) {
+    if app.needs_stats_refresh {
+        app.needs_stats_refresh = false;
+        send_simple(rpc, app, "get_session_stats");
+    }
+}
+
+fn select_picker_model(app: &mut App, item: &str) {
+    if let Some(Overlay::Model(picker)) = app.overlay.as_mut() {
+        if picker.selected.as_deref() != Some(item) {
+            picker.selected = Some(item.to_string());
+            picker.pending_level = None;
+        }
+        app.dirty = true;
+    }
+}
+
+fn set_picker_scope(app: &mut App, scope: &str) {
+    let valid = scope == "all"
+        || app
+            .provider_scopes()
+            .iter()
+            .any(|(_, provider, _)| format!("provider:{provider}") == scope);
+    if !valid {
+        return;
+    }
+    if let Some(Overlay::Model(picker)) = app.overlay.as_mut() {
+        picker.scope = scope.to_string();
+        picker.pending_level = None;
+    }
+    app.settle_picker_selection();
+    app.dirty = true;
+}
+
+fn set_picker_level(app: &mut App, level: &str) {
+    let supported = matches!(
+        app.overlay.as_ref(),
+        Some(Overlay::Model(picker))
+            if picker
+                .selected
+                .as_deref()
+                .and_then(|selector| app.model_by_selector(selector))
+                .is_some_and(|model| model.thinking_levels.iter().any(|offered| offered == level))
+    );
+    if !supported {
+        return;
+    }
+    if let Some(Overlay::Model(picker)) = app.overlay.as_mut() {
+        picker.pending_level = Some(level.to_string());
+        app.dirty = true;
+    }
 }
 
 fn select_item(app: &mut App, item: &str) {
     let Some(index) = item_index(item) else {
         return;
     };
-    if let Some(Overlay::Model { selected, .. }) = app.overlay.as_mut() {
-        *selected = index;
-        app.dirty = true;
-        return;
-    }
     if let Some(completion) = app.completion.as_mut() {
         if index < completion.items.len() {
             completion.selected = index;
@@ -674,14 +916,10 @@ fn select_item(app: &mut App, item: &str) {
     }
 }
 
-fn activate_item(rpc: &mut Rpc, app: &mut App, item: &str) {
+fn activate_item(app: &mut App, item: &str) {
     let Some(index) = item_index(item) else {
         return;
     };
-    if matches!(app.overlay, Some(Overlay::Model { .. })) {
-        pick_model(rpc, app, index);
-        return;
-    }
     if app.completion.is_some() {
         if let Some(completion) = app.completion.as_mut() {
             completion.selected = index.min(completion.items.len().saturating_sub(1));
@@ -690,9 +928,13 @@ fn activate_item(rpc: &mut Rpc, app: &mut App, item: &str) {
     }
 }
 
-fn pick_model(rpc: &mut Rpc, app: &mut App, index: usize) {
-    let Some(choice) = app.models.get(index).cloned() else {
+fn pick_model_by_selector(rpc: &mut Rpc, app: &mut App, selector: &str) {
+    let Some(choice) = app.model_by_selector(selector).cloned() else {
         return;
+    };
+    let pending = match app.overlay.as_ref() {
+        Some(Overlay::Model(picker)) => picker.pending_level.clone(),
+        _ => None,
     };
     send(
         rpc,
@@ -700,10 +942,25 @@ fn pick_model(rpc: &mut Rpc, app: &mut App, index: usize) {
         "set_model",
         string_fields(&[("provider", &choice.provider), ("modelId", &choice.id)]),
     );
+    let had_pending = pending.is_some();
+    let level = pending.or_else(|| clamped_level(&choice.thinking_levels, &app.thinking));
     app.model = choice.name;
+    app.model_id = choice.id;
     app.provider = choice.provider;
     app.overlay = None;
     app.note = None;
+    if let Some(level) = level {
+        let changed = level != app.thinking;
+        app.thinking = level.clone();
+        if changed || had_pending {
+            send(
+                rpc,
+                app,
+                "set_thinking_level",
+                string_fields(&[("level", &level)]),
+            );
+        }
+    }
     app.dirty = true;
 }
 
@@ -730,20 +987,9 @@ pub fn submit_text(rpc: &mut Rpc, app: &mut App, text: String) {
 fn handle_slash(rpc: &mut Rpc, app: &mut App, command: &str) {
     let name = command.split_whitespace().next().unwrap_or("");
     match name {
-        "model" => {
-            app.overlay = Some(Overlay::Model {
-                models: app.models.clone(),
-                selected: 0,
-            });
-            app.completion = None;
-            send_simple(rpc, app, "get_available_models");
-            app.dirty = true;
-        }
-        "context" => {
-            app.overlay = Some(Overlay::Context);
-            app.completion = None;
-            app.dirty = true;
-        }
+        "model" => open_models(rpc, app),
+        "context" => open_context(rpc, app),
+        "usage" => open_usage(rpc, app),
         "help" => {
             app.overlay = Some(Overlay::Help);
             app.completion = None;

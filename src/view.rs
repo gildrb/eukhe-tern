@@ -6,8 +6,11 @@ use tern_sdk::ui::{
 };
 
 use crate::autocomplete::{CompletionKind, COMMANDS};
-use crate::mobile::{self, ComposerLayout, FeatureSet, OverlayPresentation};
-use crate::model::{App, Attachment, Block, Entry, ModelChoice, Msg, Overlay, Tool, ToolPhase};
+use crate::mobile::{self, ComposerLayout, FeatureSet};
+use crate::model::{
+    provider_label, thinking_label, App, Attachment, Block, Entry, ModelChoice, ModelPickerState,
+    Msg, Overlay, Tool, ToolPhase,
+};
 use crate::protocol::ToolDetails;
 
 pub const EDITOR_ID: &str = "dock.composer.editor.line.input";
@@ -45,12 +48,12 @@ pub fn build_view_at(
     } else {
         transcript_nodes(app, now_ms)
     };
-    let dock: Vec<Node<Msg>> = dock_nodes(app, phase, &layout);
-    let layer: Option<Node<Msg>> = completion_overlay(app).or_else(|| {
-        app.overlay
-            .as_ref()
-            .map(|overlay| overlay_node(app, overlay, &layout))
-    });
+    let dock: Vec<Node<Msg>> = dock_nodes(app, phase, &layout, now_ms);
+    let layer: Option<Node<Msg>> = app
+        .overlay
+        .as_ref()
+        .map(|overlay| overlay_node(app, overlay))
+        .or_else(|| completion_overlay(app));
     let mut view = View::new().main(main).dock(dock);
     if let Some(layer) = layer {
         view = view.layer(vec![layer]);
@@ -947,12 +950,17 @@ fn note_node(index: usize, text: &str, tone: Tone) -> Node<Msg> {
         .into()
 }
 
-fn dock_nodes(app: &App, phase: mobile::Phase, layout: &mobile::LayoutPolicy) -> Vec<Node<Msg>> {
+fn dock_nodes(
+    app: &App,
+    phase: mobile::Phase,
+    layout: &mobile::LayoutPolicy,
+    now_ms: u64,
+) -> Vec<Node<Msg>> {
     let mut rows: Vec<Node<Msg>> = Vec::new();
     if app.streaming {
         // Only a terminal that lists `tray` draws the tray col and drives
         // it; anything else describes running work with the plain row.
-        let working = working_row(app);
+        let working = working_row(app, now_ms);
         rows.push(match layout.composer {
             ComposerLayout::Tray => ui::col()
                 .key("tray")
@@ -976,14 +984,13 @@ fn dock_nodes(app: &App, phase: mobile::Phase, layout: &mobile::LayoutPolicy) ->
         ui::col()
             .key("composer")
             .child(composer_column(app, phase))
-            .child(composer_context_strip(app))
             .into(),
     );
     rows
 }
 
-fn working_row(app: &App) -> Node<Msg> {
-    ui::row()
+fn working_row(app: &App, now_ms: u64) -> Node<Msg> {
+    let mut row = ui::row()
         .key("working")
         .role("omp.working")
         .gap(Gap::Sm)
@@ -994,18 +1001,28 @@ fn working_row(app: &App) -> Node<Msg> {
                 .key("spinner")
                 .style(SpinnerStyle::Starburst)
                 .tone(Tone::Accent),
-        )
-        .child(ui::text("·").key("sep").tone(Tone::Muted))
-        .child(
-            ui::shimmer(if app.queued == 0 {
-                "Working…".to_string()
-            } else {
-                format!("Working… ({} queued)", app.queued)
-            })
-            .key("label")
-            .role("omp.working.label"),
-        )
-        .into()
+        );
+    if let Some(start) = app.turn_started_at_ms {
+        row = row
+            .child(
+                ui::elapsed()
+                    .key("elapsed")
+                    .age(now_ms.saturating_sub(start) as i64),
+            )
+            .child(ui::text("·").key("sep").tone(Tone::Muted));
+    } else {
+        row = row.child(ui::text("·").key("sep").tone(Tone::Muted));
+    }
+    row.child(
+        ui::shimmer(if app.queued == 0 {
+            "Working…".to_string()
+        } else {
+            format!("Working… ({} queued)", app.queued)
+        })
+        .key("label")
+        .role("omp.working.label"),
+    )
+    .into()
 }
 
 fn composer_column(app: &App, phase: mobile::Phase) -> Node<Msg> {
@@ -1016,6 +1033,9 @@ fn composer_column(app: &App, phase: mobile::Phase) -> Node<Msg> {
         .prop("markdown", true)
         .prop("foldUnfocused", true)
         .gap(Gap::Sm);
+    if app.context_window > 0 {
+        column = column.child(context_meter(app));
+    }
     column = column.child(chips_row(app));
     // The focused editor's own props, decided once from the phase and the
     // draft: `typeahead` while the session starts, `sendable` once there
@@ -1043,34 +1063,6 @@ fn composer_column(app: &App, phase: mobile::Phase) -> Node<Msg> {
             ),
     );
     column.child(composer_bar(app)).into()
-}
-
-/// The slim strip under the composer card, mirroring Local Studio's
-/// `ThreadContextStrip`: where this session lives on disk and its name.
-fn composer_context_strip(app: &App) -> Node<Msg> {
-    let mut strip = ui::row()
-        .key("context-strip")
-        .role("omp.composer.context-strip")
-        .gap(Gap::Sm)
-        .align(Align::Center)
-        .child(ui::icon("folder").key("icon").tone(Tone::Muted))
-        .child(
-            ui::text(app.cwd.clone())
-                .key("cwd")
-                .role("omp.composer.cwd")
-                .tone(Tone::Muted)
-                .prop("wrap", "none"),
-        );
-    if let Some(name) = app.session_name.as_deref().filter(|name| !name.is_empty()) {
-        strip = strip.child(
-            ui::text(name.to_string())
-                .key("session")
-                .role("omp.composer.session")
-                .tone(Tone::Muted)
-                .prop("wrap", "none"),
-        );
-    }
-    strip.into()
 }
 
 /// The attachment band: one card per chip, hidden while empty. An image
@@ -1141,62 +1133,61 @@ fn chip_caption(text: &str) -> String {
 }
 
 fn model_chip(app: &App) -> Node<Msg> {
-    ui::row()
+    let mut chip = ui::row()
         .key("model")
         .role("omp.composer.model")
         .prop("composerPart", "model")
         .align(Align::Center)
         .gap(Gap::Xs)
-        .title("Switch model")
-        .on_click(Msg::OpenModel)
-        .child(ui::text(app.model.clone()).key("name").prop("wrap", "none"))
-        .child(ui::icon("chev").key("chev"))
-        .into()
+        .title("Switch model  ⌥P")
+        .on_click(Msg::OpenModel);
+    if !app.model.is_empty() {
+        chip = chip.child(ui::text(app.model.clone()).key("name").prop("wrap", "none"));
+    }
+    chip.child(ui::icon("chev").key("chev")).into()
 }
 
 fn effort_chip(app: &App) -> Node<Msg> {
-    ui::row()
+    let mut chip = ui::row()
         .key("effort")
-        .role("omp.composer.model.effort")
-        .align(Align::Center)
-        .title(format!("Thinking effort: {}", app.thinking))
-        .on_click(Msg::OpenModel)
-        .child(ui::effort(app.thinking.clone()).key("value"))
-        .into()
-}
-
-fn project_chip(app: &App) -> Node<Msg> {
-    ui::row()
-        .key("project")
-        .role("omp.composer.project")
+        .role("omp.composer.effort")
+        .prop("composerPart", "effort")
         .align(Align::Center)
         .gap(Gap::Xs)
-        .title(format!("Workspace: {}", app.cwd))
-        .child(ui::icon("folder").key("icon"))
-        .child(
-            ui::text(leaf_dir(&app.cwd))
-                .key("name")
+        .title(format!("Thinking effort: {}  ⇧⇥", app.thinking))
+        .on_click(Msg::CycleThinking)
+        .child(ui::effort(app.thinking.clone()).key("glyph"));
+    if !app.thinking.is_empty() {
+        chip = chip.child(
+            ui::text(app.thinking.clone())
+                .key("level")
                 .prop("wrap", "none"),
-        )
-        .into()
+        );
+    }
+    chip.into()
 }
 
 fn context_meter(app: &App) -> Node<Msg> {
-    let share = app.context_percent() / 100.0;
+    let percent = app.context_percent();
+    let mut title = format!(
+        "Context {:.0}% used\n{} of {} tokens",
+        percent,
+        compact_count(app.context_tokens),
+        compact_count(app.context_window)
+    );
+    if app.auto_compaction {
+        title.push_str("\nAuto-compact on");
+    }
     ui::meter()
         .key("context")
         .role("omp.composer.context")
         .style(MeterStyle::Bar)
-        .value(share.clamp(0.0, 1.0))
-        .label(format!("{:.0}%", app.context_percent()))
+        .value((percent / 100.0).clamp(0.0, 1.0))
+        .label(format!("{percent:.0}%"))
         .total(compact_count(app.context_window))
-        .prop("thresholds", json!({"warn": 0.6, "bad": 0.85}))
-        .title(format!(
-            "Context {:.0}% used\n{} of {} tokens",
-            app.context_percent(),
-            compact_count(app.context_tokens),
-            compact_count(app.context_window)
-        ))
+        .prop("thresholds", json!({"warn": 0.5, "bad": 0.9}))
+        .title(title)
+        .on_click(Msg::OpenContext)
         .into()
 }
 
@@ -1205,46 +1196,48 @@ fn composer_bar(app: &App) -> Node<Msg> {
         .key("bar")
         .role("omp.composer.bar")
         .prop("composerPart", "bar")
-        .prop("hostChips", json!([]))
+        .prop("responsive", true)
         .align(Align::Center)
         .gap(Gap::Sm)
-        .prop("responsive", true)
-        .child(model_chip(app))
-        .child(effort_chip(app))
-        .child(project_chip(app));
-    let mut extras = ui::status()
-        .key("extras")
-        .role("omp.composer.extras")
-        .prop("composerPart", "extras")
-        .grow(1.0)
-        .transparent(true);
-    let session = app.session_name.as_deref().unwrap_or("");
-    extras = extras.child(
-        ui::seg(session.to_string())
-            .key("session")
-            .role("omp.composer.fact")
-            .tone(Tone::Muted),
+        .child(model_chip(app));
+    if !app.thinking.is_empty() {
+        bar = bar.child(effort_chip(app));
+    }
+    if app.streaming {
+        if let Some(rate) = app.rate {
+            bar = bar.child(
+                ui::rate(rate)
+                    .key("rate")
+                    .role("omp.composer.rate")
+                    .prop("composerPart", "rate")
+                    .unit("tok/s")
+                    .title("Generation rate"),
+            );
+        }
+    }
+    bar = bar.child(
+        ui::status()
+            .key("extras")
+            .role("omp.composer.extras")
+            .prop("composerPart", "extras")
+            .grow(1.0)
+            .transparent(true),
     );
-    bar = bar.child(extras);
-    if app.context_window > 0 {
-        bar = bar.child(context_meter(app));
-    }
-    if app.cost > 0.0 {
-        bar = bar.child(
-            ui::text(format!("${:.2}", app.cost))
-                .key("usage")
-                .role("omp.composer.usage")
-                .prop("composerPart", "usage")
-                .title("Session cost")
-                .prop("wrap", "none"),
-        );
-    }
+    bar = bar.child(
+        ui::text(format!("${:.2}", app.cost))
+            .key("usage")
+            .role("omp.composer.usage")
+            .prop("composerPart", "usage")
+            .title(format!("Session cost ${:.2}", app.cost))
+            .prop("wrap", "none")
+            .on_click(Msg::OpenUsage),
+    );
     if app.streaming {
         bar = bar.child(
             ui::text("Stop")
                 .key("stop")
                 .role("omp.composer.stop")
-                .title("Stop  Esc")
+                .title("Stop  esc")
                 .tone(Tone::Error)
                 .on_click(Msg::Stop),
         );
@@ -1253,7 +1246,7 @@ fn composer_bar(app: &App) -> Node<Msg> {
             ui::kbd(["enter"])
                 .key("send")
                 .role("omp.composer.send")
-                .title("Send  Enter")
+                .title("Send  ⏎")
                 .on_click(Msg::Submit),
         );
     }
@@ -1264,16 +1257,40 @@ fn compact_count(value: u64) -> String {
     match value {
         0..=999 => value.to_string(),
         1_000..=999_999 => format!("{:.1}K", value as f64 / 1_000.0),
-        _ => format!("{:.1}M", value as f64 / 1_000_000.0),
+        _ => format!("{:.2}M", value as f64 / 1_000_000.0),
     }
 }
 
-fn leaf_dir(path: &str) -> String {
-    path.rsplit('/')
-        .find(|part| !part.is_empty())
-        .unwrap_or("session")
+/// One per-million price leg as omp's picker writes it: `3`, `0.25`, `12.5`.
+fn format_cost_leg(value: f64) -> String {
+    if value > 0.0 && value < 0.01 {
+        return format!("{value}");
+    }
+    let text = if value >= 100.0 {
+        format!("{:.0}", value.round())
+    } else if value >= 10.0 {
+        format!("{value:.1}")
+    } else {
+        format!("{value:.2}")
+    };
+    text.trim_end_matches('0')
+        .trim_end_matches('.')
         .to_string()
 }
+
+/// `$3·15` for the picker's `$/M` column; `free` without rates.
+fn picker_price(model: &ModelChoice) -> String {
+    if model.is_free() {
+        "free".to_string()
+    } else {
+        format!(
+            "${}·{}",
+            format_cost_leg(model.cost.input),
+            format_cost_leg(model.cost.output)
+        )
+    }
+}
+
 fn command_icon(name: &str) -> &'static str {
     match name {
         "model" | "models" | "scoped-models" => "model",
@@ -1329,100 +1346,550 @@ fn completion_overlay(app: &App) -> Option<Node<Msg>> {
     )
 }
 
-fn overlay_node(app: &App, overlay: &Overlay, layout: &mobile::LayoutPolicy) -> Node<Msg> {
-    let (title, child): (&str, Node<Msg>) = match overlay {
-        Overlay::Model { models, selected } => {
-            ("Select model", model_overlay(app, models, *selected))
-        }
-        Overlay::Context => ("Context", context_overlay(app)),
-        Overlay::Help => ("Commands", help_overlay()),
-    };
-    // A phone answers from a sheet; a window takes the centered card.
-    let size = match layout.overlay {
-        OverlayPresentation::Sheet => OverlaySize::Full,
-        OverlayPresentation::CenteredCard => OverlaySize::Lg,
-    };
-    ui::overlay()
-        .key("panel")
-        .head(title)
-        .size(size)
-        .prop("modal", true)
-        .child(child)
-        .into()
+fn overlay_node(app: &App, overlay: &Overlay) -> Node<Msg> {
+    match overlay {
+        Overlay::Model(picker) => model_picker(app, picker),
+        Overlay::Usage => usage_overlay(app),
+        Overlay::Context => context_overlay(app),
+        Overlay::Help => help_overlay(),
+    }
 }
 
-fn model_overlay(app: &App, models: &[ModelChoice], selected: usize) -> Node<Msg> {
-    let items: Vec<Node<Msg>> = if models.is_empty() {
-        vec![ui::item("Loading models...").disabled(true).into()]
-    } else {
-        models
-            .iter()
-            .enumerate()
-            .map(|(index, choice)| {
-                let current = choice.provider == app.provider && choice.id == app.model;
-                let label = if current {
-                    format!("{} (current)", choice.name)
-                } else {
-                    choice.name.clone()
-                };
-                let detail = format!("{}/{}", choice.provider, choice.id);
-                ui::item(label)
-                    .key(format!("item-{index}"))
-                    .detail(detail)
-                    .into()
-            })
-            .collect()
+fn group_thousands(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::new();
+    for (index, ch) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn model_picker(app: &App, picker: &ModelPickerState) -> Node<Msg> {
+    let visible = app.visible_models();
+    let current = app.current_selector();
+    let query = picker.query.trim();
+    let mut items = Vec::new();
+    let mut ids = Vec::new();
+    for &index in &visible {
+        let model = &app.models[index];
+        let selector = model.selector();
+        let price = picker_price(model);
+        let mut badges = Vec::new();
+        if model.is_free() {
+            badges.push(json!({"text": "free", "tone": "success"}));
+        }
+        if model.vision {
+            badges.push(json!({"text": "vision"}));
+        }
+        if app.context_tokens > 0
+            && model.context_window > 0
+            && app.context_tokens > model.context_window
+        {
+            badges.push(json!({
+                "text": format!("ctx>{}", compact_count(model.context_window)),
+                "tone": "warning",
+                "title": format!(
+                    "Context {} exceeds this model's limit; picking it compacts first",
+                    compact_count(app.context_tokens)
+                ),
+            }));
+        }
+        let title = format!(
+            "{selector} · {} ctx · {price} · {} out",
+            compact_count(model.context_window),
+            compact_count(model.max_tokens)
+        );
+        items.push(json!({
+            "id": selector,
+            "label": model.name,
+            "mark": {
+                "text": provider_label(&model.provider),
+                "seed": model.provider,
+                "icon": format!("provider:{}", model.provider),
+            },
+            "facts": {
+                "ctx": model.context_window,
+                "out": model.max_tokens,
+                "price": price,
+            },
+            "badges": badges,
+            "title": title,
+        }));
+        ids.push(selector);
+    }
+    let group_label = match picker.scope.strip_prefix("provider:") {
+        Some(provider) => provider_label(provider),
+        None if !query.is_empty() => "Matches".to_string(),
+        None => "All".to_string(),
     };
-    let selected_id = format!("layer.panel.model.list.item-{selected}");
+    let mut order = Vec::new();
+    if !ids.is_empty() {
+        let leading_current = query.is_empty()
+            && picker.scope == "all"
+            && current
+                .as_ref()
+                .is_some_and(|current| ids.first() == Some(current))
+            && ids.len() > 1;
+        if leading_current {
+            order.push(json!({"group": "recent", "label": "Recent", "count": 1}));
+            order.push(json!(ids[0]));
+            order.push(json!({"group": "rest", "label": group_label, "count": ids.len() - 1}));
+            for id in &ids[1..] {
+                order.push(json!(id));
+            }
+        } else {
+            order.push(json!({"group": "rest", "label": group_label, "count": ids.len()}));
+            for id in &ids {
+                order.push(json!(id));
+            }
+        }
+    }
+    let mut scopes = vec![json!({
+        "id": "all",
+        "label": "All",
+        "icon": "model",
+        "count": app.models.len(),
+    })];
+    for (label, provider, count) in app.provider_scopes() {
+        scopes.push(json!({
+            "id": format!("provider:{provider}"),
+            "label": label,
+            "mark": {
+                "text": label,
+                "seed": provider,
+                "icon": format!("provider:{provider}"),
+            },
+            "count": count,
+        }));
+    }
+    let selected = picker
+        .selected
+        .clone()
+        .filter(|selected| ids.contains(selected))
+        .or_else(|| ids.first().cloned());
+    let current_ids: Vec<String> = current
+        .into_iter()
+        .filter(|current| ids.contains(current))
+        .collect();
+    let mut node = ui::picker()
+        .key("model-picker")
+        .prop("icon", "cpu")
+        .prop("noun", "models")
+        .prop("size", "md")
+        .prop("layout", "rows")
+        .prop("anchor", "composer")
+        .prop("search", "list")
+        .prop("density", "snug")
+        .prop("scopeStyle", "rail")
+        .placeholder("Search models…")
+        .query(picker.query.clone())
+        .cursor(picker.query.encode_utf16().count())
+        .prop("scopes", json!(scopes))
+        .scope(picker.scope.clone())
+        .prop(
+            "columns",
+            json!([
+                {"id": "ctx", "head": "Ctx", "format": "num", "priority": 3},
+                {"id": "out", "head": "Out", "format": "num", "priority": 1},
+                {"id": "price", "head": "$/M", "format": "price", "priority": 2},
+            ]),
+        )
+        .prop("items", json!(items))
+        .prop("order", json!(order))
+        .current(current_ids)
+        .total(app.models.len() as u64)
+        .empty(if picker.loading && app.models.is_empty() {
+            "Loading models…"
+        } else if query.is_empty() {
+            "No models available"
+        } else {
+            "No matching models"
+        })
+        .prop(
+            "state",
+            if picker.loading && app.models.is_empty() {
+                "loading"
+            } else {
+                "ready"
+            },
+        )
+        .on_select(|item| Msg::PickerSelect(item.to_string()))
+        .on_activate(|item| Msg::PickerActivate(item.to_string()))
+        .on_action("close", Msg::CloseOverlay)
+        .on_action("clear", Msg::ClearPickerQuery)
+        .on_action_with("scope", |action| {
+            Msg::PickerScope(
+                action
+                    .value
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .on_action_with("level", |action| {
+            Msg::PickerLevel(
+                action
+                    .value
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        });
+    if let Some(selected) = selected {
+        node = node.selected(selected);
+    }
+    if let Some(level) = picker_level_json(app, picker) {
+        node = node.prop("level", level);
+    }
+    node.into()
+}
+
+fn picker_level_json(app: &App, picker: &ModelPickerState) -> Option<Value> {
+    let selected = picker
+        .selected
+        .as_deref()
+        .and_then(|selector| app.model_by_selector(selector))?;
+    let levels: Vec<String> = if selected.thinking_levels.is_empty() {
+        vec!["off".to_string()]
+    } else {
+        selected.thinking_levels.clone()
+    };
+    let value = app
+        .picker_level()
+        .filter(|level| levels.contains(level))
+        .unwrap_or_else(|| levels[0].clone());
+    let steps: Vec<Value> = levels
+        .iter()
+        .map(|level| json!({"id": level, "label": thinking_label(level)}))
+        .collect();
+    let mut level = json!({
+        "label": "Thinking",
+        "icon": "brain",
+        "steps": steps,
+        "value": value,
+        "detail": selected.selector(),
+        "keys": ["left", "right"],
+    });
+    if !selected.reasoning {
+        level["disabled"] = json!("does not reason");
+    } else if selected.thinking_levels.is_empty() {
+        level["disabled"] = json!("picks its own effort");
+    } else if levels.len() < 2 {
+        level["disabled"] = json!("only one level");
+    }
+    Some(level)
+}
+
+fn stat_tile(id: &str, label: &str, value: String, sub: String) -> Node<Msg> {
     ui::col()
-        .key("model")
+        .key(id)
+        .role("omp.usage.stat")
+        .gap(Gap::Xs)
         .child(
-            ui::list()
-                .key("list")
-                .max_lines(14u32)
-                .selected(selected_id)
-                .on_select(|item| Msg::SelectItem(item.to_string()))
-                .on_activate(|item| Msg::ActivateItem(item.to_string()))
-                .children(items),
+            ui::text(label.to_string())
+                .role("omp.usage.stat.label")
+                .prop("truncate", "end"),
+        )
+        .child(
+            ui::row()
+                .key("figure")
+                .gap(Gap::Md)
+                .align(Align::End)
+                .child(
+                    ui::text(value)
+                        .role("omp.usage.stat.value")
+                        .prop("truncate", "end"),
+                ),
+        )
+        .child(
+            ui::text(sub)
+                .role("omp.usage.stat.sub")
+                .prop("truncate", "end"),
         )
         .into()
 }
 
-fn context_overlay(app: &App) -> Node<Msg> {
-    let rows: Vec<Node<Msg>> = vec![
-        kv("Model", &app.model),
-        kv("Provider", &app.provider),
-        kv("Thinking", &app.thinking),
-        kv(
-            "Session",
-            app.session_name
-                .as_deref()
-                .unwrap_or(app.session_id.as_str()),
-        ),
-        kv(
-            "Context",
-            &format!(
-                "{} / {} ({:.0}%)",
-                app.context_tokens,
-                app.context_window,
-                app.context_percent()
-            ),
-        ),
-        kv(
-            "Tokens",
-            &format!("input {} · output {}", app.input_tokens, app.output_tokens),
-        ),
-        kv("Cost", &format!("${:.2}", app.cost)),
-        kv("Workspace", &app.cwd),
-    ];
-    ui::col().gap(Gap::Xs).children(rows).into()
+fn panel_action(
+    key: &str,
+    label: &str,
+    title: String,
+    keys: Vec<&str>,
+    msg: Msg,
+) -> Node<Msg> {
+    ui::row()
+        .key(key)
+        .role("omp.btn")
+        .gap(Gap::Xs)
+        .align(Align::Center)
+        .title(title)
+        .on_click(msg)
+        .child(ui::text(label.to_string()))
+        .child(ui::kbd(keys))
+        .into()
 }
 
-fn kv(label: &str, value: &str) -> Node<Msg> {
-    ui::row()
-        .gap(Gap::Xs)
-        .child(ui::text(format!("{label:>10}")).tone(Tone::Muted))
-        .child(ui::text(value.to_string()))
+fn usage_overlay(app: &App) -> Node<Msg> {
+    let total_tokens = if app.total_tokens > 0 {
+        app.total_tokens
+    } else {
+        app.input_tokens + app.output_tokens
+    };
+    let now = now_ms();
+    let mut head = ui::row()
+        .key("head")
+        .role("omp.usage.head")
+        .gap(Gap::Md)
+        .align(Align::Center)
+        .child(
+            ui::text("Session usage".to_string())
+                .key("heading")
+                .role("omp.usage.heading"),
+        )
+        .child(ui::spacer().grow(1.0));
+    if let Some(updated) = app.stats_updated_at_ms {
+        head = head.child(
+            ui::row()
+                .key("updated")
+                .gap(Gap::Xs)
+                .align(Align::Baseline)
+                .child(
+                    ui::text("Updated".to_string())
+                        .key("label")
+                        .tone(Tone::Muted),
+                )
+                .child(
+                    ui::elapsed()
+                        .key("age")
+                        .age(now.saturating_sub(updated) as i64)
+                        .format(ElapsedFormat::Short),
+                )
+                .child(
+                    ui::text("ago".to_string())
+                        .key("suffix")
+                        .tone(Tone::Muted),
+                ),
+        );
+    }
+    head = head.child(panel_action(
+        "refresh",
+        "Refresh",
+        "Refresh  r".to_string(),
+        vec!["r"],
+        Msg::RefreshStats,
+    ));
+    let stats = ui::row()
+        .key("stats")
+        .role("omp.usage.stats")
+        .gap(Gap::Lg)
+        .prop("wrap", true)
+        .children(vec![
+            stat_tile(
+                "cost",
+                "Session cost",
+                format!("${:.2}", app.cost),
+                format!(
+                    "{} prompts · {} replies",
+                    app.user_messages, app.assistant_messages
+                ),
+            ),
+            stat_tile(
+                "tokens",
+                "Tokens",
+                compact_count(total_tokens),
+                format!(
+                    "in {} · out {}",
+                    compact_count(app.input_tokens),
+                    compact_count(app.output_tokens)
+                ),
+            ),
+            stat_tile(
+                "cache",
+                "Cache",
+                compact_count(app.cache_read + app.cache_write),
+                format!(
+                    "read {} · write {}",
+                    compact_count(app.cache_read),
+                    compact_count(app.cache_write)
+                ),
+            ),
+            stat_tile(
+                "context",
+                "Context",
+                format!("{:.0}%", app.context_percent()),
+                format!(
+                    "{} of {}",
+                    compact_count(app.context_tokens),
+                    compact_count(app.context_window)
+                ),
+            ),
+        ]);
+    let context_head = ui::row()
+        .key("context-head")
+        .role("omp.usage.section")
+        .gap(Gap::Sm)
+        .align(Align::Center)
+        .child(
+            ui::text("Context".to_string())
+                .role("omp.usage.section.title")
+                .tone(Tone::Muted),
+        )
+        .child(ui::spacer().grow(1.0))
+        .child(
+            ui::text(format!(
+                "{} · {} tool calls",
+                model_summary(app),
+                app.tool_calls
+            ))
+            .role("omp.usage.section.meta")
+            .tone(Tone::Muted),
+        );
+    let context = ui::col()
+        .key("context")
+        .role("omp.usage.quota")
+        .gap(Gap::Sm)
+        .child(context_head)
+        .child(
+            ui::meter()
+                .key("context-meter")
+                .style(MeterStyle::Bar)
+                .value((app.context_percent() / 100.0).clamp(0.0, 1.0))
+                .label(format!("{:.0}%", app.context_percent()))
+                .total(compact_count(app.context_window)),
+        );
+    let session = ui::col()
+        .key("session")
+        .role("omp.usage.section")
+        .gap(Gap::Sm)
+        .child(
+            ui::text("Session".to_string())
+                .role("omp.usage.section.title")
+                .tone(Tone::Muted),
+        )
+        .child(
+            ui::kv()
+                .key("session-facts")
+                .item("Model", app.model.clone())
+                .item("Provider", provider_label(&app.provider))
+                .item("Thinking", app.thinking.clone())
+                .item(
+                    "Session",
+                    app.session_name
+                        .clone()
+                        .unwrap_or_else(|| app.session_id.clone()),
+                )
+                .item("Workspace", app.cwd.clone()),
+        );
+    let actions = ui::row()
+        .key("actions")
+        .role("omp.actions")
+        .gap(Gap::Sm)
+        .align(Align::Center)
+        .child(ui::spacer().grow(1.0))
+        .child(panel_action(
+            "close",
+            "Close",
+            "Close  esc".to_string(),
+            vec!["esc"],
+            Msg::CloseOverlay,
+        ));
+    let body = ui::col()
+        .key("usage-body")
+        .role("omp.usage.body")
+        .gap(Gap::Lg)
+        .child(head)
+        .child(stats)
+        .child(context)
+        .child(session)
+        .child(actions);
+    ui::overlay()
+        .key("usage")
+        .role("omp.overlay.usage")
+        .anchor(Anchor::Center)
+        .head("Usage")
+        .size(OverlaySize::Lg)
+        .prop("modal", true)
+        .child(body)
+        .into()
+}
+
+fn model_summary(app: &App) -> String {
+    if app.provider.is_empty() {
+        app.model.clone()
+    } else {
+        format!("{} · {}", app.model, provider_label(&app.provider))
+    }
+}
+
+fn context_overlay(app: &App) -> Node<Msg> {
+    let meter = ui::meter()
+        .key("context-meter")
+        .style(MeterStyle::Bar)
+        .value((app.context_percent() / 100.0).clamp(0.0, 1.0))
+        .label(format!("{:.0}%", app.context_percent()))
+        .total(compact_count(app.context_window));
+    let facts = ui::kv()
+        .key("facts")
+        .item("Model", app.model.clone())
+        .item("Provider", provider_label(&app.provider))
+        .item("Thinking", app.thinking.clone())
+        .item(
+            "Used",
+            format!("{} tokens", group_thousands(app.context_tokens)),
+        )
+        .item(
+            "Window",
+            format!("{} tokens", group_thousands(app.context_window)),
+        )
+        .item(
+            "Remaining",
+            format!(
+                "{} tokens",
+                group_thousands(app.context_window.saturating_sub(app.context_tokens))
+            ),
+        )
+        .item(
+            "Auto-compact",
+            if app.auto_compaction { "on" } else { "off" },
+        )
+        .item(
+            "Session",
+            app.session_name
+                .clone()
+                .unwrap_or_else(|| app.session_id.clone()),
+        )
+        .item("Workspace", app.cwd.clone());
+    let actions = ui::row()
+        .key("actions")
+        .role("omp.actions")
+        .gap(Gap::Sm)
+        .align(Align::Center)
+        .child(ui::spacer().grow(1.0))
+        .child(panel_action(
+            "close",
+            "Close",
+            "Close  esc".to_string(),
+            vec!["esc"],
+            Msg::CloseOverlay,
+        ));
+    let body = ui::col()
+        .key("context-body")
+        .gap(Gap::Lg)
+        .child(meter)
+        .child(facts)
+        .child(actions);
+    ui::overlay()
+        .key("context")
+        .role("omp.overlay.context")
+        .anchor(Anchor::Center)
+        .head("Context")
+        .size(OverlaySize::Lg)
+        .prop("modal", true)
+        .child(body)
         .into()
 }
 
@@ -1442,7 +1909,8 @@ fn help_overlay() -> Node<Msg> {
                 .into()
         })
         .collect();
-    ui::col()
+    let body = ui::col()
+        .key("help-body")
         .gap(Gap::Sm)
         .child(
             ui::text(
@@ -1456,5 +1924,28 @@ fn help_overlay() -> Node<Msg> {
                 .max_lines(16u32)
                 .children(rows),
         )
+        .child(
+            ui::row()
+                .key("actions")
+                .role("omp.actions")
+                .gap(Gap::Sm)
+                .align(Align::Center)
+                .child(ui::spacer().grow(1.0))
+                .child(panel_action(
+                    "close",
+                    "Close",
+                    "Close  esc".to_string(),
+                    vec!["esc"],
+                    Msg::CloseOverlay,
+                )),
+        );
+    ui::overlay()
+        .key("help")
+        .role("omp.overlay.hotkeys")
+        .anchor(Anchor::Center)
+        .head("Commands")
+        .size(OverlaySize::Lg)
+        .prop("modal", true)
+        .child(body)
         .into()
 }
