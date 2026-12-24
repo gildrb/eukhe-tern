@@ -1,6 +1,7 @@
 use crate::autocomplete::CompletionState;
 use crate::editor::Draft;
-use crate::protocol::{AgentMessage, CommandInfo, ContentBlock, ModelInfo};
+use crate::protocol::{AgentMessage, CommandInfo, ContentBlock, ModelInfo, ToolDetails};
+use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
@@ -14,6 +15,9 @@ impl Block {
             ContentBlock::Text { text } => Some(Block::Text(text.clone())),
             ContentBlock::Thinking { thinking } => Some(Block::Thinking(thinking.clone())),
             ContentBlock::Reasoning { text } => Some(Block::Thinking(text.clone())),
+            // A tool call is its own entry, not part of the reply's text.
+            ContentBlock::ToolCall { .. } => None,
+            ContentBlock::Image { .. } => None,
             ContentBlock::Other => None,
         }
     }
@@ -37,6 +41,23 @@ pub fn blocks_of(message: &AgentMessage) -> Vec<Block> {
         .collect()
 }
 
+/// The tool calls an assistant message carries, as pending tools keyed by
+/// their call id. Eukhe reports a call inside the message that made it; the
+/// execution events then settle that same id.
+pub fn pending_tools(message: &AgentMessage) -> Vec<Tool> {
+    message
+        .blocks()
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::ToolCall {
+                id,
+                name,
+                arguments,
+            } => Some(Tool::new(id.clone(), name.clone(), arguments.clone())),
+            _ => None,
+        })
+        .collect()
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolStatus {
     Running,
@@ -54,17 +75,70 @@ impl ToolStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Tool {
     pub id: String,
     pub name: String,
-    pub args: String,
+    pub args: Value,
     pub status: ToolStatus,
     pub output: String,
     pub error: bool,
+    pub details: ToolDetails,
+    pub started_at_ms: Option<u64>,
+    pub ended_at_ms: Option<u64>,
+    pub partial: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Tool-call lifecycle as presented on a tool card (tool-cards §2).
+/// Derived once by [`Tool::tool_status`] instead of re-derived at each
+/// render site from loose flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolPhase {
+    Pending,
+    Running,
+    Done,
+    Errored,
+    Cancelled,
+}
+
+impl Tool {
+    pub fn new(id: impl Into<String>, name: impl Into<String>, args: Value) -> Self {
+        Tool {
+            id: id.into(),
+            name: name.into(),
+            args,
+            status: ToolStatus::Running,
+            output: String::new(),
+            error: false,
+            details: ToolDetails::default(),
+            started_at_ms: None,
+            ended_at_ms: None,
+            partial: false,
+        }
+    }
+
+    /// The settled presentation phase of this call: `Pending` before any
+    /// execution start, `Running` while started and unsettled, `Done` or
+    /// `Errored` from the final result, and `Cancelled` when the call was
+    /// sealed without a final result (abort or partial seal).
+    pub fn tool_status(&self) -> ToolPhase {
+        match self.status {
+            ToolStatus::Done => ToolPhase::Done,
+            ToolStatus::Error => ToolPhase::Errored,
+            ToolStatus::Running => {
+                if self.ended_at_ms.is_some() {
+                    ToolPhase::Cancelled
+                } else if self.started_at_ms.is_some() {
+                    ToolPhase::Running
+                } else {
+                    ToolPhase::Pending
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Entry {
     User(String),
     Assistant {
@@ -73,7 +147,7 @@ pub enum Entry {
         error: Option<String>,
         aborted: bool,
     },
-    Tool(Tool),
+    Tool(Box<Tool>),
     Notice(String),
 }
 
@@ -92,7 +166,7 @@ impl Entry {
     }
 
     pub fn tool(tool: Tool) -> Self {
-        Entry::Tool(tool)
+        Entry::Tool(Box::new(tool))
     }
 
     pub fn notice(text: String) -> Self {
@@ -117,7 +191,7 @@ impl From<&ModelInfo> for ModelChoice {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Overlay {
     Model {
         models: Vec<ModelChoice>,
@@ -125,6 +199,25 @@ pub enum Overlay {
     },
     Context,
     Help,
+}
+
+/// A pending user attachment shown with the draft. Images carry their raw
+/// base64 payload plus whatever dimensions/progress the host knows, and
+/// the blob id the session registered the bytes under — `None` while the
+/// bytes are still in flight, which is the chip's progress state.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Attachment {
+    Image {
+        data: String,
+        mime: String,
+        width: Option<u32>,
+        height: Option<u32>,
+        progress: Option<f64>,
+        blob: Option<String>,
+    },
+    TextChip {
+        text: String,
+    },
 }
 
 pub struct App {
@@ -150,6 +243,7 @@ pub struct App {
     pub models: Vec<ModelChoice>,
     pub commands: Vec<CommandInfo>,
     pub files: Vec<String>,
+    pub attachments: Vec<Attachment>,
     pub quit: bool,
     pub dirty: bool,
     pub queued: u64,
@@ -181,6 +275,7 @@ impl App {
             models: Vec::new(),
             commands: Vec::new(),
             files,
+            attachments: Vec::new(),
             quit: false,
             dirty: true,
             queued: 0,
@@ -251,5 +346,36 @@ impl App {
             update(tool);
         }
         self.dirty = true;
+    }
+
+    /// Creates the tool entry for `tool` when its call id is not known yet,
+    /// and leaves the existing one alone otherwise. The call id is the fact
+    /// that identifies a tool: the assistant message that asked for it and
+    /// the execution events that settle it share it.
+    pub fn ensure_tool(&mut self, tool: Tool) {
+        let known = self
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Tool(existing) if existing.id == tool.id));
+        if !known {
+            self.entries.push(Entry::tool(tool));
+            self.dirty = true;
+        }
+    }
+
+    /// omp-style vision markers for the image attachments, e.g.
+    /// `[Image #1, 1024x768] [Image #2]`, empty when there are none.
+    pub fn vision_markers(&self) -> String {
+        let mut parts = Vec::new();
+        for (index, attachment) in self.attachments.iter().enumerate() {
+            if let Attachment::Image { width, height, .. } = attachment {
+                let marker = match (width, height) {
+                    (Some(w), Some(h)) => format!("[Image #{}, {}x{}]", index + 1, w, h),
+                    _ => format!("[Image #{}]", index + 1),
+                };
+                parts.push(marker);
+            }
+        }
+        parts.join(" ")
     }
 }

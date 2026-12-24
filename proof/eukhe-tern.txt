@@ -1,12 +1,12 @@
-# Eukhe Tern frontend proof: launch, prompt, reply, slash completion.
+# Eukhe Tern frontend proof: launch, prompt, tool card, reply, completion.
 size 1315 912
 ready
-run "env EUKHE_BIN=/home/gilrodrigues/repos/github.com/gildrb/eukhe/target/debug/eukhe EUKHE_FAUX_SCRIPT='{\"responses\":[{\"text\":\"Hello from Eukhe in a Tern native surface.\"}]}' eukhe-tern --no-session"
+run "env EUKHE_BIN=/home/gilrodrigues/repos/github.com/gildrb/eukhe/target/debug/eukhe EUKHE_FAUX_SCRIPT='{\"responses\":[{\"content\":[{\"type\":\"toolCall\",\"name\":\"bash\",\"id\":\"call-1\",\"arguments\":{\"script\":\"echo tool-ran-marker\"}}],\"stopReason\":\"toolUse\"},{\"content\":[{\"type\":\"thinking\",\"thinking\":\"checking the tool output\"},{\"type\":\"text\",\"text\":\"Hello from Eukhe in a Tern native surface.\"}]}]}' eukhe-tern --no-session"
 wait 1500
 shot eukhe-tern-empty
 type "hello"
 key Enter
-wait 1500
+expect "Hello from Eukhe"
 shot eukhe-tern-reply
 type "/mo"
 wait 500

@@ -1,16 +1,23 @@
-use eukhe_tern::{app, model, protocol, rpc::Rpc, view};
+use eukhe_tern::{
+    app,
+    mobile::{self, FeatureSet},
+    model, paste,
+    paste::PasteController,
+    protocol::Frame,
+    rpc::Rpc,
+    view,
+};
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use app::{
-    apply_frame, apply_native_edit, handle_key, handle_msg, initial_commands, submit_text,
-    undo_draft,
+    apply_frame, apply_native_edit, apply_paste, handle_key, handle_msg, initial_commands,
+    submit_text, undo_draft, PasteAction,
 };
-use model::{App, Msg};
-use protocol::Frame;
+use model::{App, Attachment, Msg};
 use tern_sdk::wire::{feature, Event, Font};
 use tern_sdk::{Input, Options, Session, SurfaceOptions};
-use view::{build_view, EDITOR_ID};
+use view::{build_view_at, EDITOR_ID};
 
 fn main() {
     if let Err(error) = run() {
@@ -37,6 +44,19 @@ fn run() -> Result<(), String> {
             "Tern Surface Protocol is not available here; run eukhe-tern inside a Tern pane"
                 .to_string()
         })?;
+    // The hello reply's word, read once; every later `features` event
+    // restates it below. The one place the session's capabilities become
+    // the app's FeatureSet.
+    let (reply_features, apc, credits, kinds) = {
+        let caps = session.caps();
+        (
+            caps.features.clone(),
+            caps.apc,
+            caps.credits,
+            caps.kinds.clone(),
+        )
+    };
+    let mut features = FeatureSet::from_reply(&reply_features, apc, credits, &kinds);
     let waker = session.waker();
     let mut rpc = Rpc::start(&args, waker)?;
     let surface = session
@@ -53,23 +73,37 @@ fn run() -> Result<(), String> {
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| ".".to_string());
     let mut app = App::new(cwd);
+    // The session is starting until the first `get_state` lands; the phase
+    // is what turns the editor's `typeahead` off.
+    let mut phase = mobile::Phase::Starting;
+    // The one paste controller; every OSC 5522 body folds through it.
+    let mut paste_controller = PasteController::new();
     if let Err(error) = initial_commands(&mut rpc) {
         let _ = session.close();
         return Err(error);
     }
     session
-        .render(surface, build_view(&app))
+        .render(surface, build_view_at(&app, &features, phase, now_ms()))
         .map_err(|error| format!("failed to render: {error}"))?;
     app.dirty = false;
     session
         .focus(surface, Some(EDITOR_ID))
         .map_err(|error| format!("failed to focus editor: {error}"))?;
+    // Enhanced paste rides DEC mode 5522, not the TSP handshake: on while
+    // the composer is up, off when it goes away.
+    session
+        .write_raw(paste::enable().as_bytes())
+        .map_err(|error| format!("failed to enable enhanced paste: {error}"))?;
     let surface_id = session.surface_id(surface).to_string();
     loop {
         drain_events(&mut app, &rpc);
+        if phase == mobile::Phase::Starting && app.model != "no model" {
+            phase = mobile::Phase::Running;
+            app.dirty = true;
+        }
         if app.dirty {
             session
-                .render(surface, build_view(&app))
+                .render(surface, build_view_at(&app, &features, phase, now_ms()))
                 .map_err(|error| format!("failed to render: {error}"))?;
             app.dirty = false;
         }
@@ -93,6 +127,12 @@ fn run() -> Result<(), String> {
             Ok(Some(Input::Event(Event::Send(send)))) => {
                 submit_text(&mut rpc, &mut app, send.text);
             }
+            Ok(Some(Input::Event(Event::Features(features_event)))) => {
+                // The list replaces the reply's wholesale; a phone
+                // attaching or detaching changes it mid-session.
+                features.restate(&features_event.features);
+                app.dirty = true;
+            }
             Ok(Some(Input::Event(Event::Gone(gone)))) => {
                 if gone.sf.as_deref() == Some(surface_id.as_str())
                     || gone.ids.iter().any(|id| id == &surface_id)
@@ -104,7 +144,19 @@ fn run() -> Result<(), String> {
             Ok(Some(Input::Event(Event::Resize(_) | Event::Theme(_) | Event::Motion(_)))) => {
                 app.dirty = true;
             }
-            Ok(Some(Input::Event(_) | Input::Clipboard(_))) => {}
+            Ok(Some(Input::Event(_))) => {}
+            Ok(Some(Input::Clipboard(bytes))) => {
+                match apply_paste(&mut app, &mut paste_controller, &bytes) {
+                    PasteAction::None => {}
+                    PasteAction::Write(raw) => {
+                        if let Err(error) = session.write_raw(raw.as_bytes()) {
+                            app.set_note(format!("failed to read the clipboard: {error}"));
+                        }
+                    }
+                    PasteAction::Note(note) => app.set_note(note),
+                }
+                register_blobs(&mut session, &mut app);
+            }
             Ok(None) => {}
             Err(error) => {
                 let message = format!("Tern connection failed: {error}");
@@ -113,18 +165,52 @@ fn run() -> Result<(), String> {
             }
         }
     }
+    let _ = session.write_raw(paste::disable().as_bytes());
     session
         .close()
         .map_err(|error| format!("failed to close Tern surface: {error}"))?;
     Ok(())
 }
 
+/// Registers every landed image attachment's bytes with the session once
+/// and records the returned blob id on the chip — the fact the view reads
+/// to draw its `image` child.
+fn register_blobs(session: &mut Session<Msg>, app: &mut App) {
+    let mut failed = false;
+    for attachment in app.attachments.iter_mut() {
+        let Attachment::Image {
+            data, mime, blob, ..
+        } = attachment
+        else {
+            continue;
+        };
+        // In-flight chips have no bytes yet; already-registered ones carry
+        // their id.
+        if blob.is_some() || data.is_empty() {
+            continue;
+        }
+        match paste::b64_decode(data.as_bytes()) {
+            Ok(bytes) => match session.blob(bytes, Some(mime.as_str())) {
+                Ok(id) => *blob = Some(id),
+                Err(_) => failed = true,
+            },
+            // Not base64: the paste fold landed something it cannot have.
+            Err(_) => failed = true,
+        }
+    }
+    if failed {
+        app.set_note("failed to attach an image".to_string());
+    }
+}
+
 fn drain_events(app: &mut App, rpc: &Rpc) {
+    let now_ms = now_ms();
     while let Ok(message) = rpc.events().try_recv() {
         match message {
             Some(line) => {
+                trace_frame(&line);
                 if let Some(frame) = Frame::parse(&line) {
-                    apply_frame(app, frame);
+                    apply_frame(app, frame, now_ms);
                 }
             }
             None => {
@@ -133,6 +219,29 @@ fn drain_events(app: &mut App, rpc: &Rpc) {
             }
         }
     }
+}
+
+/// Appends one backend line to the trace file when `EUKHE_TERN_TRACE` names
+/// one. The proof uses it to see the frames the backend really sent.
+fn trace_frame(line: &str) {
+    let Ok(path) = std::env::var("EUKHE_TERN_TRACE") else {
+        return;
+    };
+    use std::io::Write as _;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+/// The wall clock, one reading per batch or render.
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn print_help() {

@@ -1,31 +1,71 @@
-use serde_json::json;
+use serde_json::{json, Value};
 use tern_sdk::ui::{
-    self, Align, Anchor, Gap, MeterStyle, Node, OverlaySize, RuleVariant, SpinnerStyle, Status,
-    TargetKind, Tone, ToolPreview, View,
+    self, AgentStatus, Align, Anchor, BadgeSpec, ChecklistItem, ChecklistMode, Gap, ItemStatus,
+    MeterStyle, Node, OverlaySize, Phase as ChecklistPhase, RuleVariant, SpinnerStyle, Status,
+    TargetKind, Text, Tone, ToolFrame, ToolPreview, View,
 };
 
 use crate::autocomplete::{CompletionKind, COMMANDS};
-use crate::model::{App, Block, Entry, ModelChoice, Msg, Overlay, Tool, ToolStatus};
+use crate::mobile::{self, ComposerLayout, FeatureSet, OverlayPresentation};
+use crate::model::{App, Attachment, Block, Entry, ModelChoice, Msg, Overlay, Tool, ToolPhase};
+use crate::protocol::ToolDetails;
 
 pub const EDITOR_ID: &str = "dock.composer.editor.line.input";
 
+/// Renders with whatever the terminal has not stated yet: the assumed v1
+/// layout (inline working row, centered cards) and the live clock.
 pub fn build_view(app: &App) -> View<Msg> {
+    build_view_at(
+        app,
+        &FeatureSet::default(),
+        mobile::Phase::Running,
+        now_ms(),
+    )
+}
+
+/// The full render. The terminal's word — `features`, folded once into a
+/// [`FeatureSet`] by the session layer — and the session's `phase` decide
+/// the dock, overlays and editor props once, through
+/// [`mobile::layout_policy`] and [`mobile::editor_props`]; `now_ms` is the
+/// single clock reading the running tool ages are measured against.
+///
+/// The policy fields this app has no node for are decided anyway: there is
+/// no `picker` to take `tap:"select"` (the completion popup is a `list`),
+/// and the send keycap is already a titled, tappable button, which is what
+/// `kbd_as_button` asks for on a phone.
+pub fn build_view_at(
+    app: &App,
+    features: &FeatureSet,
+    phase: mobile::Phase,
+    now_ms: u64,
+) -> View<Msg> {
+    let layout = mobile::layout_policy(features, phase);
     let main: Vec<Node<Msg>> = if app.entries.is_empty() && !app.streaming {
         vec![welcome(app)]
     } else {
-        transcript_nodes(app)
+        transcript_nodes(app, now_ms)
     };
-    let dock: Vec<Node<Msg>> = dock_nodes(app);
+    let dock: Vec<Node<Msg>> = dock_nodes(app, phase, &layout);
     let layer: Option<Node<Msg>> = completion_overlay(app).or_else(|| {
         app.overlay
             .as_ref()
-            .map(|overlay| overlay_node(app, overlay))
+            .map(|overlay| overlay_node(app, overlay, &layout))
     });
     let mut view = View::new().main(main).dock(dock);
     if let Some(layer) = layer {
         view = view.layer(vec![layer]);
     }
     view
+}
+
+/// The wall clock, once per render; zero only when the system clock is
+/// before the epoch, in which case ages clamp to zero.
+fn now_ms() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn welcome(app: &App) -> Node<Msg> {
@@ -84,58 +124,39 @@ fn welcome(app: &App) -> Node<Msg> {
         .into()
 }
 
-enum Group {
-    Reply {
-        nodes: Vec<Node<Msg>>,
-        aborted: bool,
-    },
-    Single(Node<Msg>),
-}
-
-fn transcript_nodes(app: &App) -> Vec<Node<Msg>> {
-    let mut groups: Vec<Group> = Vec::new();
-    for entry in &app.entries {
-        match entry {
-            Entry::User(text) => groups.push(Group::Single(user_node(text))),
-            Entry::Notice(text) => groups.push(Group::Single(note_node(text, Tone::Muted))),
+/// The transcript's blocks, in order, as `main`'s children.
+///
+/// A turn is a prompt block, the reply column and the tool cards beside it.
+/// The tools are siblings of the reply, not its children: Tern's fold engine
+/// reads `main`'s children for the work a run holds, so a tool inside the
+/// reply column would never fold into a run.
+fn transcript_nodes(app: &App, now_ms: u64) -> Vec<Node<Msg>> {
+    app.entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| match entry {
+            Entry::User(text) => user_node(text),
+            Entry::Notice(text) => note_node(text, Tone::Muted),
             Entry::Assistant {
                 blocks,
                 streaming,
                 error,
                 aborted,
-            } => groups.push(Group::Reply {
-                nodes: assistant_nodes(blocks, *streaming, error.as_deref()),
-                aborted: *aborted,
-            }),
-            Entry::Tool(tool) => {
-                let tool = tool_node(tool);
-                match groups.last_mut() {
-                    Some(Group::Reply { nodes, .. }) => nodes.push(tool),
-                    _ => groups.push(Group::Reply {
-                        nodes: vec![tool],
-                        aborted: false,
-                    }),
-                }
-            }
-        }
-    }
-    groups
-        .into_iter()
-        .enumerate()
-        .map(|(index, group)| match group {
-            Group::Reply { nodes, aborted } => ui::col()
+            } => ui::col()
                 .key(format!("reply-{index}"))
+                .role("omp.assistant")
                 .prop("chatPart", "reply")
                 .prop("interrupted", aborted)
-                .children(nodes)
+                .children(assistant_nodes(blocks, *streaming, error.as_deref()))
                 .into(),
-            Group::Single(node) => node,
+            Entry::Tool(tool) => tool_node(tool, now_ms),
         })
         .collect()
 }
 
 fn user_node(text: &str) -> Node<Msg> {
     ui::card()
+        .role("omp.user")
         .tone(Tone::User)
         .prop("chatPart", "prompt")
         .child(ui::md(text.to_string()))
@@ -146,16 +167,9 @@ fn assistant_nodes(blocks: &[Block], streaming: bool, error: Option<&str>) -> Ve
     let mut nodes: Vec<Node<Msg>> = blocks
         .iter()
         .filter_map(|block| match block {
-            Block::Thinking(text) if !text.trim().is_empty() => Some(
-                ui::section()
-                    .head("Thinking")
-                    .collapsible(true)
-                    .collapsed(!streaming)
-                    .prop("chatPart", "thought")
-                    .prop("live", streaming)
-                    .child(ui::md(text.clone()))
-                    .into(),
-            ),
+            Block::Thinking(text) if !text.trim().is_empty() => {
+                Some(thinking_section(text, streaming))
+            }
             Block::Text(text) if !text.trim().is_empty() => {
                 Some(ui::md(text.clone()).stream(streaming).into())
             }
@@ -163,7 +177,16 @@ fn assistant_nodes(blocks: &[Block], streaming: bool, error: Option<&str>) -> Ve
         })
         .collect();
     if let Some(error) = error {
-        nodes.push(ui::text(error.to_string()).tone(Tone::Error).into());
+        // A failed request is its own card; an abort stays a property of
+        // the assistant column (`interrupted`).
+        nodes.push(
+            ui::card()
+                .role("omp.error")
+                .tone(Tone::Error)
+                .head("Request failed")
+                .child(ui::code(error.to_string()))
+                .into(),
+        );
     }
     if nodes.is_empty() {
         nodes.push(
@@ -175,38 +198,468 @@ fn assistant_nodes(blocks: &[Block], streaming: bool, error: Option<&str>) -> Ve
     nodes
 }
 
-fn tool_identity(tool: &Tool) -> (String, String, TargetKind) {
-    match tool.name.as_str() {
-        "bash" => ("Bash".into(), tool.args.clone(), TargetKind::Command),
-        "read" => ("Read".into(), tool.args.clone(), TargetKind::Path),
-        "write" => ("Write".into(), tool.args.clone(), TargetKind::Path),
-        "edit" => ("Edit".into(), tool.args.clone(), TargetKind::Path),
-        "grep" | "search" => ("Search".into(), tool.args.clone(), TargetKind::Pattern),
-        other => (other.to_string(), tool.args.clone(), TargetKind::Text),
+/// The thinking disclosure: a live run spins and clocks; a settled one
+/// folds behind a plain label.
+fn thinking_section(text: &str, live: bool) -> Node<Msg> {
+    let head: Node<Msg> = if live {
+        ui::row()
+            .gap(Gap::Sm)
+            .align(Align::Center)
+            .child(
+                ui::spinner()
+                    .style(SpinnerStyle::Starburst)
+                    .tone(Tone::Accent),
+            )
+            .child(ui::text("Thinking…"))
+            .child(ui::elapsed().age(0))
+            .into()
+    } else {
+        ui::text("Thought").into()
+    };
+    ui::section()
+        .role(if live {
+            "omp.thinking.live"
+        } else {
+            "omp.thinking"
+        })
+        .head(head)
+        .collapsible(true)
+        .collapsed(!live)
+        .prop("chatPart", "thought")
+        .child(ui::md(text.to_string()))
+        .into()
+}
+
+/// The card status for a call's settled phase (tool-cards §2), derived once
+/// from `ToolPhase` rather than re-guessed from loose flags.
+fn card_status(phase: ToolPhase) -> Status {
+    match phase {
+        ToolPhase::Pending => Status::Pending,
+        ToolPhase::Running => Status::Running,
+        ToolPhase::Done => Status::Done,
+        ToolPhase::Errored => Status::Error,
+        ToolPhase::Cancelled => Status::Cancelled,
     }
 }
 
-fn tool_node(tool: &Tool) -> Node<Msg> {
-    let (title, target, kind) = tool_identity(tool);
-    let status = match tool.status {
-        ToolStatus::Running => Status::Running,
-        ToolStatus::Done => Status::Done,
-        ToolStatus::Error => Status::Error,
+/// The head facts of one tool card: title, target and its kind, meta
+/// lines, badges, note and exit code, plus the collapsed clamp. Derived
+/// once per render from the name, the raw args and the details decoded at
+/// the frame boundary — the single place the presenter families differ.
+struct ToolHeadView {
+    title: String,
+    target: String,
+    kind: TargetKind,
+    meta: Vec<String>,
+    badges: Vec<BadgeSpec>,
+    note: Option<String>,
+    exit: Option<i64>,
+    preview: ToolPreview,
+}
+
+fn tool_head(tool: &Tool) -> ToolHeadView {
+    match tool.name.as_str() {
+        "bash" | "exec" => {
+            let mut head = ToolHeadView {
+                title: "Bash".to_string(),
+                target: arg_string(&tool.args, &["command"]).unwrap_or_default(),
+                kind: TargetKind::Command,
+                meta: Vec::new(),
+                badges: Vec::new(),
+                note: None,
+                exit: None,
+                preview: ToolPreview::Lines(10),
+            };
+            if let ToolDetails::Bash(details) = &tool.details {
+                if !details.command.is_empty() {
+                    head.target = details.command.clone();
+                }
+                if details.truncated {
+                    head.badges
+                        .push(BadgeSpec::new("truncated").tone(Tone::Warning));
+                }
+                if details.cancelled {
+                    head.note = Some("cancelled".to_string());
+                }
+                if let Some(code) = details.exit_code.filter(|code| *code != 0) {
+                    head.exit = Some(code);
+                }
+            }
+            head
+        }
+        "read" => path_head("Read", tool, ToolPreview::Lines(10)),
+        "write" => {
+            let mut head = path_head("Write", tool, ToolPreview::Lines(8));
+            if let Some(content) = arg_string(&tool.args, &["content"]) {
+                head.meta.push(format!("{} lines", content.lines().count()));
+            }
+            head
+        }
+        "edit" | "apply_patch" | "multi_edit" => {
+            let mut head = ToolHeadView {
+                title: "Edit".to_string(),
+                target: arg_string(&tool.args, &["path", "file_path"]).unwrap_or_default(),
+                kind: TargetKind::Path,
+                meta: Vec::new(),
+                badges: Vec::new(),
+                note: None,
+                exit: None,
+                preview: ToolPreview::Lines(10),
+            };
+            if let ToolDetails::Diff { files } = &tool.details {
+                if head.target.is_empty() {
+                    head.target = files
+                        .first()
+                        .map(|file| file.path.clone())
+                        .unwrap_or_default();
+                }
+                let mut added = 0usize;
+                let mut removed = 0usize;
+                for file in files {
+                    for line in file.diff.lines() {
+                        match line.as_bytes().first() {
+                            Some(b'+') if !line.starts_with("+++") => added += 1,
+                            Some(b'-') if !line.starts_with("---") => removed += 1,
+                            _ => {}
+                        }
+                    }
+                }
+                if added + removed > 0 {
+                    head.meta.push(format!("+{added} −{removed}"));
+                }
+            }
+            head
+        }
+        "glob" => list_head("Glob", tool, TargetKind::Pattern, "files"),
+        "find" => list_head("Find", tool, TargetKind::Query, "hits"),
+        "grep" | "search" => list_head("Grep", tool, TargetKind::Pattern, "matches"),
+        "task" => ToolHeadView {
+            title: "Task".to_string(),
+            target: args_summary(&tool.args),
+            kind: TargetKind::Text,
+            meta: Vec::new(),
+            badges: Vec::new(),
+            note: None,
+            exit: None,
+            preview: ToolPreview::Lines(6),
+        },
+        "todo" => ToolHeadView {
+            title: "Todo".to_string(),
+            target: args_summary(&tool.args),
+            kind: TargetKind::Text,
+            meta: Vec::new(),
+            badges: Vec::new(),
+            note: None,
+            exit: None,
+            preview: ToolPreview::Lines(6),
+        },
+        name if name.starts_with("mcp") => ToolHeadView {
+            title: name.trim_start_matches("mcp__").replace("__", " · "),
+            target: args_summary(&tool.args),
+            kind: TargetKind::Text,
+            meta: Vec::new(),
+            badges: Vec::new(),
+            note: None,
+            exit: None,
+            preview: ToolPreview::Lines(4),
+        },
+        _ => ToolHeadView {
+            title: tool.name.clone(),
+            target: args_summary(&tool.args),
+            kind: TargetKind::Text,
+            meta: Vec::new(),
+            badges: Vec::new(),
+            note: None,
+            exit: None,
+            preview: ToolPreview::Tail(10),
+        },
+    }
+}
+
+fn path_head(title: &str, tool: &Tool, preview: ToolPreview) -> ToolHeadView {
+    ToolHeadView {
+        title: title.to_string(),
+        target: arg_string(&tool.args, &["path", "file_path"]).unwrap_or_default(),
+        kind: TargetKind::Path,
+        meta: Vec::new(),
+        badges: Vec::new(),
+        note: None,
+        exit: None,
+        preview,
+    }
+}
+
+fn list_head(title: &str, tool: &Tool, kind: TargetKind, what: &str) -> ToolHeadView {
+    let mut head = ToolHeadView {
+        title: title.to_string(),
+        target: arg_string(&tool.args, &["pattern", "query", "path"]).unwrap_or_default(),
+        kind,
+        meta: Vec::new(),
+        badges: Vec::new(),
+        note: None,
+        exit: None,
+        preview: ToolPreview::Lines(12),
     };
+    let count = tool.output.lines().filter(|line| !line.is_empty()).count();
+    if count > 0 {
+        head.meta.push(format!("{count} {what}"));
+    }
+    head
+}
+
+/// The call's primary argument string: the first of `keys` present as a
+/// plain string.
+fn arg_string(args: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|key| args.get(*key).and_then(Value::as_str))
+        .map(str::to_string)
+}
+
+/// A one-line args summary for heads that show the whole call: the primary
+/// argument if there is one, else the compact JSON, clamped to a head.
+fn args_summary(args: &Value) -> String {
+    let direct = arg_string(
+        args,
+        &[
+            "command",
+            "path",
+            "file_path",
+            "pattern",
+            "query",
+            "description",
+            "prompt",
+        ],
+    );
+    let raw = direct.unwrap_or_else(|| serde_json::to_string(args).unwrap_or_default());
+    raw.chars().take(160).collect::<String>().replace('\n', " ")
+}
+
+fn tool_node(tool: &Tool, now_ms: u64) -> Node<Msg> {
+    let phase = tool.tool_status();
+    let head = tool_head(tool);
+    let body = tool_body(tool);
+    // A call sealed without a final result is cancelled, whatever the
+    // family's own note says.
+    let note = head
+        .note
+        .or_else(|| (phase == ToolPhase::Cancelled).then(|| "cancelled".to_string()));
     let mut node = ui::tool(tool.name.clone())
+        .key(tool.id.clone())
         .role(format!("omp.tool.{}", tool.name))
-        .title(title)
-        .target(target)
-        .target_kind(kind)
-        .status(status)
-        .prop("frame", "card")
-        .collapsible(true)
-        .collapsed(true)
-        .preview(ToolPreview::Tail(6));
-    if !tool.output.is_empty() {
-        node = node.child(ui::ansi(tool.output.clone()));
+        .title(head.title)
+        .target(head.target)
+        .target_kind(head.kind)
+        .status(card_status(phase))
+        .frame(ToolFrame::Card)
+        .collapsible(!body.is_empty())
+        // A live call streams its body open; everything settled folds.
+        .collapsed(phase != ToolPhase::Running);
+    if !head.meta.is_empty() {
+        let meta: Vec<Text> = head.meta.into_iter().map(Text::from).collect();
+        node = node.meta(meta);
+    }
+    if !head.badges.is_empty() {
+        node = node.badges(head.badges);
+    }
+    if let Some(note) = note {
+        node = node.note(note);
+    }
+    if let Some(exit) = head.exit {
+        node = node.exit(exit);
+    }
+    if !body.is_empty() {
+        node = node.preview(head.preview);
+    }
+    node = node.children(body);
+    match phase {
+        ToolPhase::Done | ToolPhase::Errored => {
+            if let (Some(start), Some(end)) = (tool.started_at_ms, tool.ended_at_ms) {
+                node = node.took(end.saturating_sub(start));
+            }
+        }
+        ToolPhase::Pending | ToolPhase::Running | ToolPhase::Cancelled => {
+            if let Some(start) = tool.started_at_ms {
+                node = node.age(now_ms.saturating_sub(start) as i64);
+            }
+        }
     }
     node.into()
+}
+
+/// The body nodes of one tool card, by presenter family (tool-cards §3).
+/// Unknown shapes fall back to the default presenter's `ansi` body, never
+/// to nothing.
+fn tool_body(tool: &Tool) -> Vec<Node<Msg>> {
+    match tool.name.as_str() {
+        "bash" | "exec" => {
+            let mut nodes = Vec::new();
+            if let ToolDetails::Bash(details) = &tool.details {
+                if !details.command.is_empty() {
+                    nodes.push(ui::code(details.command.clone()).lang("sh").into());
+                }
+            }
+            if !tool.output.is_empty() {
+                nodes.push(ui::ansi(tool.output.clone()).into());
+            }
+            nodes
+        }
+        "read" | "write" => {
+            // The write presenter shows the content being written, the
+            // read one the lines that came back; both as numbered code.
+            let source = match tool.name.as_str() {
+                "write" => arg_string(&tool.args, &["content"]).unwrap_or_default(),
+                _ => String::new(),
+            };
+            let source = if source.is_empty() {
+                tool.output.clone()
+            } else {
+                source
+            };
+            if source.is_empty() {
+                Vec::new()
+            } else {
+                vec![ui::code(source).numbers(true).into()]
+            }
+        }
+        "edit" | "apply_patch" | "multi_edit" => match &tool.details {
+            ToolDetails::Diff { files } => files
+                .iter()
+                .filter(|file| !file.diff.is_empty())
+                .map(|file| {
+                    let mut diff = ui::diff().text(file.diff.clone()).stream(tool.partial);
+                    if !file.path.is_empty() {
+                        diff = diff.path(file.path.clone());
+                    }
+                    diff.into()
+                })
+                .collect(),
+            _ => ansi_body(tool),
+        },
+        "glob" | "find" | "grep" | "search" => {
+            let lines: Vec<String> = tool.output.lines().map(str::to_string).collect();
+            if lines.is_empty() {
+                Vec::new()
+            } else {
+                vec![ui::rows(lines).into()]
+            }
+        }
+        "task" => vec![agent_node(tool)],
+        "todo" => todo_body(tool),
+        name if name.starts_with("mcp") => json_body(tool),
+        _ => ansi_body(tool),
+    }
+}
+
+fn ansi_body(tool: &Tool) -> Vec<Node<Msg>> {
+    if tool.output.is_empty() {
+        Vec::new()
+    } else {
+        vec![ui::ansi(tool.output.clone()).into()]
+    }
+}
+
+/// One subagent row per call: the aggregate call stands in for the agents
+/// it spawned, which is all the RPC surface reports.
+fn agent_node(tool: &Tool) -> Node<Msg> {
+    let status = match tool.tool_status() {
+        ToolPhase::Pending => AgentStatus::Pending,
+        ToolPhase::Running => AgentStatus::Running,
+        ToolPhase::Done => AgentStatus::Done,
+        ToolPhase::Errored => AgentStatus::Failed,
+        ToolPhase::Cancelled => AgentStatus::Aborted,
+    };
+    let task = arg_string(&tool.args, &["description", "prompt", "task"])
+        .or_else(|| tool.output.lines().next().map(str::to_string))
+        .unwrap_or_default();
+    let name = arg_string(&tool.args, &["subagent_type", "agent"])
+        .unwrap_or_else(|| tool.name.trim_start_matches("mcp__").to_string());
+    ui::agent(name)
+        .key(tool.id.clone())
+        .status(status)
+        .task(task)
+        .collapsible(true)
+        .collapsed(tool.tool_status() != ToolPhase::Running)
+        .into()
+}
+
+/// The todo presenter: a full-mode checklist over the call's JSON items —
+/// a list of strings, or of `{content|text, status}` records. Anything
+/// else falls back to the default `ansi` body rather than an invented
+/// checklist.
+fn todo_body(tool: &Tool) -> Vec<Node<Msg>> {
+    let items = todo_items(&tool.output).unwrap_or_default();
+    if items.is_empty() {
+        return ansi_body(tool);
+    }
+    vec![ui::checklist()
+        .mode(ChecklistMode::Full)
+        .phases(vec![ChecklistPhase {
+            id: "todo".to_string(),
+            title: None,
+            items,
+            collapsed: None,
+        }])
+        .into()]
+}
+
+fn todo_items(output: &str) -> Option<Vec<ChecklistItem>> {
+    let Value::Array(items) = serde_json::from_str::<Value>(output.trim()).ok()? else {
+        return None;
+    };
+    let parsed: Vec<ChecklistItem> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let (text, status) = match item {
+                Value::String(text) => (text.clone(), None),
+                Value::Object(map) => {
+                    let text = map
+                        .get("content")
+                        .or_else(|| map.get("text"))?
+                        .as_str()?
+                        .to_string();
+                    (
+                        text,
+                        map.get("status")
+                            .and_then(Value::as_str)
+                            .and_then(todo_status),
+                    )
+                }
+                _ => return None,
+            };
+            Some(ChecklistItem {
+                id: format!("item-{index}"),
+                text: text.into(),
+                status,
+                note: None,
+            })
+        })
+        .collect();
+    (parsed.len() == items.len()).then_some(parsed)
+}
+
+fn todo_status(status: &str) -> Option<ItemStatus> {
+    match status {
+        "done" | "completed" => Some(ItemStatus::Done),
+        "in_progress" | "active" => Some(ItemStatus::Active),
+        "blocked" => Some(ItemStatus::Blocked),
+        "dropped" => Some(ItemStatus::Dropped),
+        // `pending` is the unset default.
+        _ => None,
+    }
+}
+
+/// The MCP presenter: the details JSON, or the output parsed as JSON, as a
+/// native tree; non-JSON output falls back to `ansi`.
+fn json_body(tool: &Tool) -> Vec<Node<Msg>> {
+    let value = match &tool.details {
+        ToolDetails::Other(value) if !value.is_null() => Some(value.clone()),
+        _ => serde_json::from_str(tool.output.trim()).ok(),
+    };
+    match value {
+        Some(value) => vec![ui::json(value).into()],
+        None => ansi_body(tool),
+    }
 }
 
 fn note_node(text: &str, tone: Tone) -> Node<Msg> {
@@ -218,34 +671,21 @@ fn note_node(text: &str, tone: Tone) -> Node<Msg> {
         .into()
 }
 
-fn dock_nodes(app: &App) -> Vec<Node<Msg>> {
+fn dock_nodes(app: &App, phase: mobile::Phase, layout: &mobile::LayoutPolicy) -> Vec<Node<Msg>> {
     let mut rows: Vec<Node<Msg>> = Vec::new();
     if app.streaming {
-        rows.push(
-            ui::row()
-                .key("working")
-                .role("omp.working")
-                .gap(Gap::Sm)
-                .align(Align::Center)
-                .prop("chatPart", "working")
-                .child(
-                    ui::spinner()
-                        .key("spinner")
-                        .style(SpinnerStyle::Starburst)
-                        .tone(Tone::Accent),
-                )
-                .child(ui::text("·").key("sep").tone(Tone::Muted))
-                .child(
-                    ui::shimmer(if app.queued == 0 {
-                        "Working…".to_string()
-                    } else {
-                        format!("Working… ({} queued)", app.queued)
-                    })
-                    .key("label")
-                    .role("omp.working.label"),
-                )
+        // Only a terminal that lists `tray` draws the tray col and drives
+        // it; anything else describes running work with the plain row.
+        let working = working_row(app);
+        rows.push(match layout.composer {
+            ComposerLayout::Tray => ui::col()
+                .key("tray")
+                .role("omp.tray")
+                .prop("chatPart", "note")
+                .child(working)
                 .into(),
-        );
+            ComposerLayout::InlineWorkingRow => working,
+        });
     }
     if let Some(note) = app.note.as_deref().filter(|note| !note.is_empty()) {
         rows.push(
@@ -256,11 +696,42 @@ fn dock_nodes(app: &App) -> Vec<Node<Msg>> {
                 .into(),
         );
     }
-    rows.push(ui::col().key("composer").child(composer_column(app)).into());
+    rows.push(
+        ui::col()
+            .key("composer")
+            .child(composer_column(app, phase))
+            .into(),
+    );
     rows
 }
 
-fn composer_column(app: &App) -> Node<Msg> {
+fn working_row(app: &App) -> Node<Msg> {
+    ui::row()
+        .key("working")
+        .role("omp.working")
+        .gap(Gap::Sm)
+        .align(Align::Center)
+        .prop("chatPart", "working")
+        .child(
+            ui::spinner()
+                .key("spinner")
+                .style(SpinnerStyle::Starburst)
+                .tone(Tone::Accent),
+        )
+        .child(ui::text("·").key("sep").tone(Tone::Muted))
+        .child(
+            ui::shimmer(if app.queued == 0 {
+                "Working…".to_string()
+            } else {
+                format!("Working… ({} queued)", app.queued)
+            })
+            .key("label")
+            .role("omp.working.label"),
+        )
+        .into()
+}
+
+fn composer_column(app: &App, phase: mobile::Phase) -> Node<Msg> {
     let mut column = ui::col()
         .key("editor")
         .role("omp.editor")
@@ -286,13 +757,11 @@ fn composer_column(app: &App) -> Node<Msg> {
                 )),
         );
     }
-    column = column.child(
-        ui::row()
-            .key("chips")
-            .role("omp.composer.chips")
-            .prop("composerPart", "attachments")
-            .hidden(true),
-    );
+    column = column.child(chips_row(app));
+    // The focused editor's own props, decided once from the phase and the
+    // draft: `typeahead` while the session starts, `sendable` once there
+    // is something to send.
+    let props = mobile::editor_props(phase, app.draft.text().chars().count());
     column = column.child(
         ui::row()
             .key("line")
@@ -306,26 +775,91 @@ fn composer_column(app: &App) -> Node<Msg> {
                     .text(app.draft.text().to_string())
                     .cursor(app.draft.cursor_utf16())
                     .placeholder("Ask Eukhe — / commands · @ files")
-                    .sendable(true)
+                    .typeahead(props.typeahead)
+                    .sendable(props.sendable)
                     .max_lines(18u32)
                     .grow(1.0)
-                    .on_focus(Msg::Focus),
+                    .on_focus(Msg::Focus)
+                    .on_send(|_| Msg::Submit),
             ),
     );
     column.child(composer_bar(app)).into()
 }
 
+/// The attachment band: one card per chip, hidden while empty. An image
+/// chip is recognized by its `image` child (bytes still in flight show a
+/// progress bar instead); a text chip carries `kind:"paste"`.
+fn chips_row(app: &App) -> Node<Msg> {
+    let mut row = ui::row()
+        .key("chips")
+        .role("omp.composer.chips")
+        .prop("composerPart", "attachments");
+    if app.attachments.is_empty() {
+        return row.hidden(true).into();
+    }
+    for (index, attachment) in app.attachments.iter().enumerate() {
+        row = row.child(chip_card(index, attachment));
+    }
+    row.into()
+}
+
+fn chip_card(index: usize, attachment: &Attachment) -> Node<Msg> {
+    let mut card = ui::card()
+        .key(format!("chip-{index}"))
+        .role("omp.composer.chip")
+        .title(format!("#{}", index + 1));
+    match attachment {
+        Attachment::Image {
+            data,
+            mime,
+            width,
+            height,
+            progress,
+            blob,
+        } => match blob {
+            Some(blob) if !data.is_empty() => {
+                let mut image = ui::image().blob(blob.clone()).alt(format!("{mime} image"));
+                if let Some(width) = width {
+                    image = image.w(f64::from(*width));
+                }
+                if let Some(height) = height {
+                    image = image.h(f64::from(*height));
+                }
+                card = card.child(image);
+            }
+            _ => {
+                card = card.child(ui::progress().value(progress.unwrap_or(0.0)));
+            }
+        },
+        Attachment::TextChip { text } => {
+            card = card
+                .prop("kind", "paste")
+                .child(ui::text(chip_caption(text)));
+        }
+    }
+    card.into()
+}
+
+/// A paste chip's caption: its first line and its length.
+fn chip_caption(text: &str) -> String {
+    let chars = text.chars().count();
+    match text.lines().next().filter(|line| !line.is_empty()) {
+        Some(first) => format!(
+            "{} · {} chars",
+            first.chars().take(40).collect::<String>(),
+            chars
+        ),
+        None => format!("{chars} chars"),
+    }
+}
+
 fn model_chip(app: &App) -> Node<Msg> {
-    let lead: Node<Msg> = if app.thinking.is_empty() || app.thinking == "off" {
-        ui::icon("model").key("icon").into()
-    } else {
-        ui::effort(app.thinking.clone())
-            .key("effort")
-            .role("omp.composer.model.effort")
-            .title(format!("Thinking effort: {}", app.thinking))
-            .on_click(Msg::OpenModel)
-            .into()
-    };
+    let lead: Node<Msg> = ui::effort(app.thinking.clone())
+        .key("effort")
+        .role("omp.composer.model.effort")
+        .title(format!("Thinking effort: {}", app.thinking))
+        .on_click(Msg::OpenModel)
+        .into();
     ui::row()
         .key("model")
         .role("omp.composer.model")
@@ -355,14 +889,17 @@ fn composer_bar(app: &App) -> Node<Msg> {
         .prop("composerPart", "extras")
         .grow(1.0)
         .transparent(true);
-    if let Some(name) = app.session_name.as_deref().filter(|name| !name.is_empty()) {
-        extras = extras.child(
-            ui::seg(name.to_string())
-                .key("session")
-                .role("omp.composer.fact")
-                .tone(Tone::Muted),
-        );
-    }
+    let fact = app
+        .session_name
+        .clone()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| leaf_dir(&app.cwd));
+    extras = extras.child(
+        ui::seg(fact)
+            .key("session")
+            .role("omp.composer.fact")
+            .tone(Tone::Muted),
+    );
     bar = bar.child(extras);
     if app.cost > 0.0 {
         bar = bar.child(
@@ -403,6 +940,12 @@ fn compact_count(value: u64) -> String {
     }
 }
 
+fn leaf_dir(path: &str) -> String {
+    path.rsplit('/')
+        .find(|part| !part.is_empty())
+        .unwrap_or("session")
+        .to_string()
+}
 fn command_icon(name: &str) -> &'static str {
     match name {
         "model" | "models" | "scoped-models" => "model",
@@ -458,7 +1001,7 @@ fn completion_overlay(app: &App) -> Option<Node<Msg>> {
     )
 }
 
-fn overlay_node(app: &App, overlay: &Overlay) -> Node<Msg> {
+fn overlay_node(app: &App, overlay: &Overlay, layout: &mobile::LayoutPolicy) -> Node<Msg> {
     let (title, child): (&str, Node<Msg>) = match overlay {
         Overlay::Model { models, selected } => {
             ("Select model", model_overlay(app, models, *selected))
@@ -466,10 +1009,15 @@ fn overlay_node(app: &App, overlay: &Overlay) -> Node<Msg> {
         Overlay::Context => ("Context", context_overlay(app)),
         Overlay::Help => ("Commands", help_overlay()),
     };
+    // A phone answers from a sheet; a window takes the centered card.
+    let size = match layout.overlay {
+        OverlayPresentation::Sheet => OverlaySize::Full,
+        OverlayPresentation::CenteredCard => OverlaySize::Lg,
+    };
     ui::overlay()
         .key("panel")
         .head(title)
-        .size(OverlaySize::Lg)
+        .size(size)
         .prop("modal", true)
         .child(child)
         .into()

@@ -3,10 +3,13 @@ use tern_sdk::wire::Edit;
 use tern_sdk::Key;
 
 use crate::autocomplete;
-use crate::model::{blocks_of, App, Entry, ModelChoice, Msg, Overlay, Tool, ToolStatus};
+use crate::model::{
+    blocks_of, pending_tools, App, Attachment, Entry, ModelChoice, Msg, Overlay, Tool, ToolStatus,
+};
+use crate::paste::{self, PasteController, Transition};
 use crate::protocol::{
-    decode, AgentMessage, CommandsData, Frame, MessagesData, ModelInfo, ModelsData, SessionState,
-    SessionStats, ToolOutput,
+    decode, AgentMessage, CommandsData, Frame, MessagesData, ModelInfo, ModelsData, PromptCommand,
+    SessionState, SessionStats, StreamingBehavior, ToolOutput,
 };
 use crate::rpc::Rpc;
 
@@ -41,7 +44,9 @@ fn string_fields(pairs: &[(&str, &str)]) -> Map<String, Value> {
         .collect()
 }
 
-pub fn apply_frame(app: &mut App, frame: Frame) {
+/// Folds one RPC frame into the app. `now_ms` is the wall clock the caller
+/// reads once per batch, the single time source for tool-call timing.
+pub fn apply_frame(app: &mut App, frame: Frame, now_ms: u64) {
     match frame {
         Frame::Response {
             command,
@@ -60,6 +65,7 @@ pub fn apply_frame(app: &mut App, frame: Frame) {
         Frame::MessageStart { message } => apply_message_start(app, &message),
         Frame::MessageUpdate { message } => {
             app.replace_streaming(blocks_of(&message), message.error_message.clone(), None);
+            ensure_pending_tools(app, &message);
         }
         Frame::MessageEnd { message } => {
             app.streaming = false;
@@ -70,6 +76,7 @@ pub fn apply_frame(app: &mut App, frame: Frame) {
                     Some(message.aborted()),
                 );
             }
+            ensure_pending_tools(app, &message);
             app.dirty = true;
         }
         Frame::ToolExecutionStart {
@@ -77,35 +84,53 @@ pub fn apply_frame(app: &mut App, frame: Frame) {
             tool_name,
             args,
         } => {
-            app.push_entry(Entry::tool(Tool {
-                id: tool_call_id,
-                name: tool_name,
-                args: summarize_args(&args),
-                status: ToolStatus::Running,
-                output: String::new(),
-                error: false,
-            }));
-            app.dirty = true;
+            // The call was announced by the assistant message; the start
+            // event only settles its timing.
+            let id = tool_call_id;
+            app.ensure_tool(Tool::new(id.clone(), tool_name, args));
+            app.update_tool(&id, |tool| {
+                tool.started_at_ms = Some(now_ms);
+            });
         }
         Frame::ToolExecutionUpdate {
             tool_call_id,
             partial_result,
         } => {
-            let output = tool_result_text(&partial_result);
-            if !output.is_empty() {
-                app.update_tool(&tool_call_id, |tool| tool.output = output);
+            let decoded = decode::<ToolOutput>(&partial_result);
+            let output = decoded
+                .as_ref()
+                .map(ToolOutput::text)
+                .unwrap_or_else(|| tool_result_text(&partial_result));
+            if output.is_empty() {
+                return;
             }
+            app.update_tool(&tool_call_id, |tool| {
+                tool.output = output;
+                tool.partial = true;
+                if let Some(decoded) = &decoded {
+                    tool.details = decoded.decoded_details(&tool.name);
+                }
+            });
         }
         Frame::ToolExecutionEnd {
             tool_call_id,
             result,
             is_error,
         } => {
-            let output = tool_result_text(&result);
+            let decoded = decode::<ToolOutput>(&result);
+            let output = decoded
+                .as_ref()
+                .map(ToolOutput::text)
+                .unwrap_or_else(|| tool_result_text(&result));
             app.update_tool(&tool_call_id, |tool| {
                 tool.output = output;
+                tool.partial = false;
                 tool.status = ToolStatus::from_error(is_error);
                 tool.error = is_error;
+                tool.ended_at_ms = Some(now_ms);
+                if let Some(decoded) = &decoded {
+                    tool.details = decoded.decoded_details(&tool.name);
+                }
             });
         }
         Frame::TurnEnd { error } => {
@@ -134,6 +159,15 @@ pub fn apply_frame(app: &mut App, frame: Frame) {
             app.dirty = true;
         }
         Frame::Other => {}
+    }
+}
+
+/// The tool calls a message announces become tool entries, so the card is
+/// on screen while the call is still pending. The call id is the identity:
+/// the announcement and the execution events share it.
+fn ensure_pending_tools(app: &mut App, message: &AgentMessage) {
+    for tool in pending_tools(message) {
+        app.ensure_tool(tool);
     }
 }
 
@@ -254,36 +288,23 @@ fn entries_of_message(message: &AgentMessage) -> Vec<Entry> {
     match message.role.as_str() {
         "user" => vec![Entry::user(message.text())],
         "assistant" => vec![Entry::assistant(message, false)],
-        "toolResult" => vec![Entry::tool(Tool {
-            id: message.tool_call_id.clone().unwrap_or_default(),
-            name: message
-                .tool_name
-                .clone()
-                .unwrap_or_else(|| "tool".to_string()),
-            args: String::new(),
-            status: ToolStatus::from_error(message.is_error.unwrap_or(false)),
-            output: message.text(),
-            error: message.is_error.unwrap_or(false),
-        })],
+        "toolResult" => {
+            let is_error = message.is_error.unwrap_or(false);
+            let mut tool = Tool::new(
+                message.tool_call_id.clone().unwrap_or_default(),
+                message
+                    .tool_name
+                    .clone()
+                    .unwrap_or_else(|| "tool".to_string()),
+                Value::Null,
+            );
+            tool.status = ToolStatus::from_error(is_error);
+            tool.error = is_error;
+            tool.output = message.text();
+            vec![Entry::tool(tool)]
+        }
         _ => Vec::new(),
     }
-}
-
-fn summarize_args(args: &Value) -> String {
-    let direct = ["command", "path", "file_path", "pattern", "query"]
-        .iter()
-        .find_map(|key| args.get(*key).and_then(Value::as_str));
-    match direct {
-        Some(value) => truncate(value, 100),
-        None => truncate(&serde_json::to_string(args).unwrap_or_default(), 80),
-    }
-}
-
-fn truncate(text: &str, limit: usize) -> String {
-    text.chars()
-        .take(limit)
-        .collect::<String>()
-        .replace('\n', " ")
 }
 
 fn tool_result_text(result: &Value) -> String {
@@ -291,6 +312,134 @@ fn tool_result_text(result: &Value) -> String {
         .map(|output| output.text())
         .or_else(|| result.as_str().map(str::to_string))
         .unwrap_or_default()
+}
+
+/// What the paste fold needs beyond the app's own state: raw bytes to write
+/// back to the terminal, or a status line for the composer's note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasteAction {
+    /// The packet is absorbed; nothing to send back.
+    None,
+    /// An OSC 5522 read request to write to the terminal verbatim.
+    Write(String),
+    /// A message for the note line.
+    Note(String),
+}
+
+/// Folds one OSC 5522 paste-event body (the raw bytes after `5522;`) into
+/// the draft and its attachments. The one place that talks to the paste
+/// controller: mime choice, image dimensions and the collapse thresholds
+/// are decided here once, against [`crate::paste`]'s tables.
+pub fn apply_paste(app: &mut App, controller: &mut PasteController, bytes: &[u8]) -> PasteAction {
+    match controller.feed(bytes) {
+        Transition::Ignored => PasteAction::None,
+        Transition::Failed(_) => PasteAction::Note("clipboard paste failed".to_string()),
+        Transition::Offered { password, mimes } => match paste::choose_mime(&mimes) {
+            Some(mime) => {
+                if mime.starts_with("image/") {
+                    // The chip mounts before the bytes arrive; the read
+                    // fills it in at DONE.
+                    app.attachments.push(Attachment::Image {
+                        data: String::new(),
+                        mime: mime.clone(),
+                        width: None,
+                        height: None,
+                        progress: Some(0.0),
+                        blob: None,
+                    });
+                    app.dirty = true;
+                }
+                PasteAction::Write(paste::read_request(&password, &mime, "Paste event"))
+            }
+            None => PasteAction::Note("no supported clipboard type".to_string()),
+        },
+        // Chunks only advance the read; the payload lands at DONE.
+        Transition::Chunk { .. } => PasteAction::None,
+        Transition::Done { mime, bytes } => {
+            if bytes.is_empty() {
+                drop_inflight_image(app);
+                return PasteAction::Note("clipboard paste was empty".to_string());
+            }
+            if mime.starts_with("image/") {
+                let dims = paste::decode_image_dim(&bytes, &mime);
+                let data = paste::b64_encode(&bytes);
+                match app
+                    .attachments
+                    .iter_mut()
+                    .rev()
+                    .find(|attachment| in_flight_image(attachment, &mime))
+                {
+                    Some(Attachment::Image {
+                        data: slot,
+                        width: slot_w,
+                        height: slot_h,
+                        progress,
+                        ..
+                    }) => {
+                        *slot = data;
+                        *slot_w = dims.map(|(width, _)| width);
+                        *slot_h = dims.map(|(_, height)| height);
+                        *progress = None;
+                    }
+                    _ => app.attachments.push(Attachment::Image {
+                        data,
+                        mime,
+                        width: dims.map(|(width, _)| width),
+                        height: dims.map(|(_, height)| height),
+                        progress: None,
+                        blob: None,
+                    }),
+                }
+                app.dirty = true;
+                PasteAction::None
+            } else {
+                match String::from_utf8(bytes) {
+                    Ok(text) => {
+                        if paste::should_collapse_text(&text) {
+                            app.attachments.push(Attachment::TextChip { text });
+                        } else {
+                            app.draft.insert(&text);
+                            refresh_completion(app);
+                        }
+                        app.dirty = true;
+                        PasteAction::None
+                    }
+                    Err(_) => PasteAction::Note("clipboard paste was not valid text".to_string()),
+                }
+            }
+        }
+    }
+}
+
+/// The chip this read opened: an image of the same mime still waiting for
+/// its bytes.
+fn in_flight_image(attachment: &Attachment, mime: &str) -> bool {
+    matches!(
+        attachment,
+        Attachment::Image {
+            data,
+            mime: slot_mime,
+            progress: Some(_),
+            blob: None,
+            ..
+        } if data.is_empty() && slot_mime == mime
+    )
+}
+
+fn drop_inflight_image(app: &mut App) {
+    if let Some(index) = app.attachments.iter().rposition(|attachment| {
+        matches!(
+            attachment,
+            Attachment::Image {
+                progress: Some(_),
+                blob: None,
+                ..
+            }
+        )
+    }) {
+        app.attachments.remove(index);
+        app.dirty = true;
+    }
 }
 
 pub fn handle_key(rpc: &mut Rpc, app: &mut App, key: &Key) {
@@ -603,14 +752,36 @@ fn handle_slash(rpc: &mut Rpc, app: &mut App, command: &str) {
 }
 
 fn send_prompt(rpc: &mut Rpc, app: &mut App, text: &str) {
-    let mut payload = string_fields(&[("message", text.trim())]);
-    if app.streaming {
-        payload.insert(
-            "streamingBehavior".to_string(),
-            Value::String("steer".to_string()),
-        );
+    // The message carries omp's vision markers for the attached images;
+    // the images themselves ride as message content entries in the same
+    // order the markers number them.
+    let mut message = text.trim().to_string();
+    let markers = app.vision_markers();
+    if !markers.is_empty() {
+        message.push(' ');
+        message.push_str(&markers);
     }
+    let mut command = PromptCommand::new(message);
+    for attachment in &app.attachments {
+        if let Attachment::Image { data, mime, .. } = attachment {
+            // An image still reading its bytes has nothing to send.
+            if !data.is_empty() {
+                command = command.with_image(data.clone(), mime.clone());
+            }
+        }
+    }
+    if app.streaming {
+        command = command.with_streaming_behavior(StreamingBehavior::Steer);
+    }
+    let mut payload = serde_json::to_value(&command)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    // `Rpc::send` stamps the frame's `type` and `id` itself.
+    payload.remove("type");
     send(rpc, app, "prompt", payload);
+    app.attachments.clear();
+    app.dirty = true;
 }
 
 fn navigate_history(app: &mut App, previous: bool) {
@@ -639,16 +810,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn summarize_args_prefers_primary_field() {
-        let args = serde_json::json!({ "command": "ls -la", "path": "ignored" });
-        assert_eq!(summarize_args(&args), "ls -la");
+    fn tool_end_decodes_details_once() {
+        let start = Frame::parse(
+            r#"{"type":"tool_execution_start","toolCallId":"t1","toolName":"bash","args":{"command":"ls"}}"#,
+        )
+        .unwrap();
+        let mut app = App::new(".".to_string());
+        apply_frame(&mut app, start, 500);
+        let frame = Frame::parse(
+      r#"{"type":"tool_execution_end","toolCallId":"t1","result":{"content":[{"type":"text","text":"out"}],"details":{"command":"ls","exitCode":2}},"isError":true}"#,
+        )
+        .unwrap();
+        apply_frame(&mut app, frame, 1_000);
+        match app.entries.as_slice() {
+            [Entry::Tool(tool)] => {
+                assert!(tool.error);
+                assert_eq!(tool.output, "out");
+                assert_eq!(tool.ended_at_ms, Some(1_000));
+                assert_eq!(
+                    tool.details,
+                    crate::protocol::ToolDetails::Bash(crate::protocol::BashDetails {
+                        command: "ls".to_string(),
+                        output: String::new(),
+                        exit_code: Some(2),
+                        cancelled: false,
+                        truncated: false,
+                    })
+                );
+            }
+            _ => panic!("expected one tool entry"),
+        }
     }
 
     #[test]
-    fn tool_result_decodes_blocks() {
-        let result = serde_json::json!({
-          "content": [{ "type": "text", "text": "done" }]
+    fn a_real_turn_renders_the_reply_and_the_tool_card() {
+        let mut app = App::new(".".to_string());
+        for line in [
+            r#"{"type":"message_start","message":{"role":"user","content":"hello","timestamp":1}}"#,
+            r#"{"type":"message_start","message":{"role":"assistant","content":[{"type":"thinking","thinking":"thinking now"},{"type":"text","text":"Hello from Eukhe"},{"type":"toolCall","id":"call-1","name":"bash","arguments":{"script":"echo hi"}}],"api":"faux","provider":"faux","model":"faux-1","stopReason":"toolUse","timestamp":2}}"#,
+            r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"thinking now"},{"type":"text","text":"Hello from Eukhe"},{"type":"toolCall","id":"call-1","name":"bash","arguments":{"script":"echo hi"}}],"api":"faux","provider":"faux","model":"faux-1","stopReason":"toolUse","timestamp":2}}"#,
+            r#"{"type":"tool_execution_end","toolCallId":"call-1","toolName":"bash","result":{"content":[{"type":"text","text":"hi"}]},"isError":false}"#,
+        ] {
+            let frame = Frame::parse(line).unwrap();
+            apply_frame(&mut app, frame, 100);
+        }
+        assert_eq!(app.entries.len(), 3, "{:?}", app.entries);
+        let names: Vec<&str> = app
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Tool(tool) => Some(tool.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names, vec!["bash"]);
+        let reply = app.entries.iter().find_map(|entry| match entry {
+            Entry::Assistant { blocks, .. } => Some(blocks.clone()),
+            _ => None,
         });
-        assert_eq!(tool_result_text(&result), "done");
+        assert!(reply.is_some(), "the assistant reply is missing");
     }
 }
