@@ -1141,12 +1141,6 @@ fn chip_caption(text: &str) -> String {
 }
 
 fn model_chip(app: &App) -> Node<Msg> {
-    let lead: Node<Msg> = ui::effort(app.thinking.clone())
-        .key("effort")
-        .role("omp.composer.model.effort")
-        .title(format!("Thinking effort: {}", app.thinking))
-        .on_click(Msg::OpenModel)
-        .into();
     ui::row()
         .key("model")
         .role("omp.composer.model")
@@ -1156,8 +1150,18 @@ fn model_chip(app: &App) -> Node<Msg> {
         .title("Switch model")
         .on_click(Msg::OpenModel)
         .child(ui::text(app.model.clone()).key("name").prop("wrap", "none"))
-        .child(lead)
         .child(ui::icon("chev").key("chev"))
+        .into()
+}
+
+fn effort_chip(app: &App) -> Node<Msg> {
+    ui::row()
+        .key("effort")
+        .role("omp.composer.model.effort")
+        .align(Align::Center)
+        .title(format!("Thinking effort: {}", app.thinking))
+        .on_click(Msg::OpenModel)
+        .child(ui::effort(app.thinking.clone()).key("value"))
         .into()
 }
 
@@ -1206,6 +1210,7 @@ fn composer_bar(app: &App) -> Node<Msg> {
         .gap(Gap::Sm)
         .prop("responsive", true)
         .child(model_chip(app))
+        .child(effort_chip(app))
         .child(project_chip(app));
     let mut extras = ui::status()
         .key("extras")

@@ -25,6 +25,7 @@ TERN = sys.argv[2] if len(sys.argv) > 2 else "tern"
 BIN = sys.argv[3] if len(sys.argv) > 3 else "~/.local/bin/eukhe-tern"
 EUKHE = sys.argv[4] if len(sys.argv) > 4 else "~/repos/github.com/gildrb/eukhe/target/debug/eukhe"
 REPO_ROOT = Path(__file__).resolve().parent.parent
+APPEARANCE = os.environ.get("EUKHE_SHOTS_APPEARANCE")
 
 FAUX = json.dumps(
     {
@@ -426,6 +427,8 @@ def main() -> int:
             try:
                 wait_socket(endpoint, server, time.monotonic() + 20)
                 ctl(endpoint, "ready")
+                if APPEARANCE:
+                    ctl(endpoint, "appearance", APPEARANCE)
                 launch = (
                     f"env EUKHE_BIN={shlex.quote(eukhe_path)} "
                     f"EUKHE_FAUX_SCRIPT={shlex.quote(FAUX)} "

@@ -9,6 +9,93 @@
 pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript column, calm hairlines, quiet
    hierarchy, and a composer card that reads as the one place to type. */
 
+/* Forge (the dark Rex/Tern theme in the dotfiles): Noctalia grays, exact ink,
+   text, cursor, selection and ANSI 0-15. Applied on dark appearances over
+   Tern's inherited theme so the surface keeps the same look in any dark Tern
+   window; light appearances keep Tern's light theme. */
+@media (prefers-color-scheme: dark) {
+	* {
+		color-scheme: dark;
+	--tv-bg: #111111;
+	--tv-fg: #aaaaaa;
+	--tv-cur: #dddddd;
+	--tv-cur-ink: #111111;
+	--tv-sel: #333333;
+	--tv-sel-a: #333333;
+	--tv-sel-b: #333333;
+	--bg-1: #161616;
+	--bg-2: #111111;
+	--bg-3: #111111;
+	--bg-4: #181818;
+	--bg-5: #1c1c1c;
+	--bg-6: #262626;
+	--t1: #aaaaaa;
+	--t2: #777777;
+	--t3: #555555;
+	--t4: #444444;
+	--l1: rgba(170, 170, 170, 0.08);
+	--l2: rgba(170, 170, 170, 0.12);
+	--l3: rgba(170, 170, 170, 0.18);
+	--l4: rgba(170, 170, 170, 0.26);
+	--fill-1: rgba(170, 170, 170, 0.03);
+	--fill-2: rgba(170, 170, 170, 0.06);
+	--fill-3: rgba(170, 170, 170, 0.09);
+	--fill-4: rgba(170, 170, 170, 0.13);
+	--accent: #aaaaaa;
+	--accent-ink: #aaaaaa;
+	--accent-fill: #333333;
+	--accent-fill-hover: #3a3a3a;
+	--accent-fill-press: #424242;
+	--accent-tint: rgba(170, 170, 170, 0.12);
+	--accent-border: rgba(170, 170, 170, 0.22);
+	--accent-ring: rgba(170, 170, 170, 0.55);
+	--a1: #aaaaaa;
+	--a2: #dddddd;
+	--grad-ink: #111111;
+	--row-cur: #333333;
+	--ok: #aaaaaa;
+	--ok-ink: #aaaaaa;
+	--ok-fill: #333333;
+	--ok-tint: rgba(170, 170, 170, 0.12);
+	--ok-border: rgba(170, 170, 170, 0.22);
+	--bad: #dddddd;
+	--bad-ink: #dddddd;
+	--bad-fill: #333333;
+	--bad-fill-hover: #3d3d3d;
+	--bad-tint: rgba(221, 221, 221, 0.10);
+	--bad-border: rgba(221, 221, 221, 0.22);
+	--warn: #aaaaaa;
+	--warn-ink: #aaaaaa;
+	--warn-fill: #333333;
+	--warn-mark: #aaaaaa;
+	--warn-tint: rgba(170, 170, 170, 0.10);
+	--warn-border: rgba(170, 170, 170, 0.20);
+	--live: #777777;
+	--live-ink: #777777;
+	--live-fill: #333333;
+	--live-tint: rgba(119, 119, 119, 0.16);
+	--live-border: rgba(119, 119, 119, 0.28);
+	--ink-pen: #dddddd;
+	--ink-pen-fill: #555555;
+	--ansi0: #1c1c1c;
+	--ansi1: #2e2e2e;
+	--ansi2: #404040;
+	--ansi3: #545454;
+	--ansi4: #686868;
+	--ansi5: #7e7e7e;
+	--ansi6: #949494;
+	--ansi7: #aaaaaa;
+	--ansi8: #444444;
+	--ansi9: #585858;
+	--ansi10: #6c6c6c;
+	--ansi11: #828282;
+	--ansi12: #989898;
+	--ansi13: #aeaeae;
+	--ansi14: #c5c5c5;
+	--ansi15: #dddddd;
+	}
+}
+
 /* ---------- pre-message screen ---------- */
 .sf-col[data-role='omp.welcome'] {
 	display: flex;
@@ -628,7 +715,8 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 	color: var(--t1) !important;
 }
 .sf-row[data-role='omp.composer.model']:hover,
-.sf-row[data-role='omp.composer.project']:hover {
+.sf-row[data-role='omp.composer.project']:hover,
+.sf-row[data-role='omp.composer.model.effort']:hover {
 	background: var(--fill-2) !important;
 }
 [data-role='omp.composer.model'] > .sf-text,
@@ -643,10 +731,23 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 	height: 14px;
 	color: var(--t3);
 }
-[data-role='omp.composer.model'] > [data-role='omp.composer.model.effort'] {
-	height: 22px;
-	padding: 0 4px;
-	border-radius: 6px;
+/* The dropdown chevron stays quiet until the chip is hovered. */
+.sf-row[data-role='omp.composer.model'] > .sf-icon {
+	opacity: 0;
+	transition: opacity 0.15s var(--ease);
+}
+.sf-row[data-role='omp.composer.model']:hover > .sf-icon,
+.sf-row[data-role='omp.composer.model']:focus-within > .sf-icon {
+	opacity: 1;
+}
+.sf-row[data-role='omp.composer.model.effort'] {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: 0 0 auto;
+	height: 28px !important;
+	padding: 0 4px !important;
+	border-radius: 6px !important;
 	font-size: 12px;
 	color: var(--t3) !important;
 	background: transparent !important;
