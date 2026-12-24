@@ -45,17 +45,6 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 	gap: 0 14px;
 	min-height: 52px;
 }
-[data-role='omp.welcome.logo'] {
-	width: 30px !important;
-	height: 30px !important;
-	margin: 0 !important;
-	color: var(--accent) !important;
-	animation: none !important;
-}
-[data-role='omp.welcome.logo'] .ico {
-	width: 30px;
-	height: 30px;
-}
 [data-role='omp.welcome.mark'] {
 	align-items: flex-start;
 	gap: 3px;
@@ -66,10 +55,6 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 	letter-spacing: -0.035em;
 	color: var(--t1) !important;
 }
-[data-role='omp.welcome.version'] {
-	font: 12px/1.2 var(--sans) !important;
-	color: var(--t4) !important;
-}
 .sf-col[data-role='omp.welcome.hero'] {
 	display: flex;
 	flex-direction: column;
@@ -78,14 +63,6 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 	max-width: 720px;
 	margin: 0 auto;
 	gap: 14px !important;
-}
-.sf-text[data-role='omp.welcome.question'] {
-	max-width: 720px;
-	margin: 0 !important;
-	font: 600 26px/1.25 var(--sans) !important;
-	letter-spacing: -0.02em;
-	color: var(--t1) !important;
-	text-align: center !important;
 }
 .sf-row[data-role='omp.welcome.chips'] {
 	display: flex;
@@ -96,8 +73,7 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 	margin: 0;
 	padding: 0;
 }
-.sf-row[data-role='omp.welcome.project'],
-.sf-row[data-role='omp.welcome.model'] {
+.sf-row[data-role='omp.welcome.project'] {
 	display: inline-flex;
 	align-items: center;
 	height: 28px !important;
@@ -114,23 +90,17 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 		color 0.15s var(--ease),
 		box-shadow 0.15s var(--ease);
 }
-.sf-row[data-role='omp.welcome.project']:hover,
-.sf-row[data-role='omp.welcome.model']:hover {
+.sf-row[data-role='omp.welcome.project']:hover {
 	color: var(--t1) !important;
 	background: var(--fill-2) !important;
 	box-shadow: inset 0 0 0 1px var(--l3) !important;
 }
-.sf-row[data-role='omp.welcome.project'] .sf-icon,
-.sf-row[data-role='omp.welcome.model'] .sf-icon {
+.sf-row[data-role='omp.welcome.project'] .sf-icon {
 	width: 14px;
 	height: 14px;
 	color: var(--t3);
 }
-.sf-row[data-role='omp.welcome.model'] > .sf-icon:first-child {
-	color: var(--accent);
-}
-.sf-row[data-role='omp.welcome.project'] .sf-text,
-.sf-row[data-role='omp.welcome.model'] .sf-text {
+.sf-row[data-role='omp.welcome.project'] .sf-text {
 	font: inherit !important;
 	color: inherit !important;
 }

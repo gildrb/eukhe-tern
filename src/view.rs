@@ -70,40 +70,17 @@ fn now_ms() -> u64 {
 
 fn welcome(app: &App) -> Node<Msg> {
     let project = leaf_dir(&app.cwd);
-    let mark = ui::col()
-        .key("mark")
-        .role("omp.welcome.mark")
-        .child(
-            ui::text("Eukhe")
-                .key("wordmark")
-                .role("omp.welcome.wordmark")
-                .tone(Tone::Accent)
-                .prop("wrap", "none"),
-        )
-        .child(
-            ui::text(format!("v{}", env!("CARGO_PKG_VERSION")))
-                .key("version")
-                .role("omp.welcome.version")
-                .tone(Tone::Muted)
-                .prop("wrap", "none"),
-        );
+    let mark = ui::text("Eukhe")
+        .key("wordmark")
+        .role("omp.welcome.wordmark")
+        .tone(Tone::Accent)
+        .prop("wrap", "none");
     let lockup = ui::row()
         .key("lockup")
         .role("omp.welcome.lockup")
         .gap(Gap::Md)
         .align(Align::Center)
-        .child(
-            ui::icon("sparkle")
-                .key("logo")
-                .role("omp.welcome.logo")
-                .tone(Tone::Accent),
-        )
         .child(mark);
-    let question = ui::text(format!("What should we build in {project}?"))
-        .key("question")
-        .role("omp.welcome.question")
-        .prop("wrap", "word")
-        .prop("align", "center");
     let chips = ui::row()
         .key("chips")
         .role("omp.welcome.chips")
@@ -149,7 +126,6 @@ fn welcome(app: &App) -> Node<Msg> {
                 .align(Align::Center)
                 .gap(Gap::Md)
                 .child(lockup)
-                .child(question)
                 .child(chips)
                 .child(tip),
         )

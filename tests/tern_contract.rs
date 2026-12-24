@@ -462,14 +462,10 @@ fn a_user_toggle_keeps_a_settled_tool_open() {
 
 #[test]
 fn welcome_hero_names_the_project_and_offers_the_chips() {
-    let mut app = App::new("/work/my-project".to_string());
-    app.model = "test-model".to_string();
+    let app = App::new("/work/my-project".to_string());
     let text = wire(&app);
-    assert!(
-        text.contains("What should we build in my-project?"),
-        "{text}"
-    );
     assert!(text.contains("\"role\":\"omp.welcome\""), "{text}");
     assert!(text.contains("\"role\":\"omp.welcome.project\""), "{text}");
+    assert!(text.contains("\"text\":\"Eukhe\""), "{text}");
     assert!(text.contains("\"chatPart\":\"welcome\""), "{text}");
 }
