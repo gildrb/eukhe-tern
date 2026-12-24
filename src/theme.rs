@@ -15,20 +15,22 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 	flex-direction: column;
 	align-items: center;
 	justify-content: center;
-	flex: 1 1 auto;
 	box-sizing: border-box;
 	width: 100%;
 	max-width: 820px;
-	min-height: 100%;
+	/* The transcript area above the composer: window minus chrome, dock and
+	   the main column's own padding. */
+	height: calc(100vh - 255px);
+	min-height: 120px;
 	margin: 0 auto;
-	padding: 0 24px 16vh !important;
+	padding: 0 24px !important;
 	gap: 0 !important;
 }
 .sf-text[data-role='omp.welcome.quote'] {
-	max-width: 15em;
+	max-width: 14em;
 	margin: 0 auto !important;
-	font: 500 26px/1.3 var(--sans) !important;
-	letter-spacing: 0.005em;
+	font: 500 26px/1.2 var(--sans) !important;
+	letter-spacing: -0.01em;
 	color: var(--t2) !important;
 	text-align: center !important;
 	text-wrap: balance;
