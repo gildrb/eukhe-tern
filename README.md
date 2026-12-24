@@ -4,21 +4,24 @@ A Tern Surface Protocol native chat frontend for [Eukhe](https://github.com/gild
 
 Eukhe runs as a backend over `eukhe --mode rpc` (stdio JSONL); eukhe-tern renders the transcript, tool cards, composer, context bar and pickers as native Tern nodes (`message`, `tool`, `md`, `editor`, `status`, `overlay`). Outside Tern the program prints a clear diagnostic and exits, since there is no native surface to draw.
 
-## Requirements
+## Install
 
-- Linux or macOS
-- Rust 1.80+
-- `eukhe` on `PATH` (or set `EUKHE_BIN`)
-- A Tern pane for the native surface
-
-## Build
+Install Eukhe first, then Tern, then eukhe-tern.
 
 ```sh
-cargo build --release
-cargo install --path .
+# 1. Eukhe (macOS Apple Silicon; Linux x64 and arm64)
+curl -fsSL https://eukhe.com/install | sh
+
+# 2. Tern (macOS and Linux)
+curl -fsSL https://stencil.so/tern.sh | sh
+
+# 3. eukhe-tern (needs Rust 1.80+)
+cargo install --git https://github.com/gildrb/tern-eukhe
 ```
 
-## Run
+From a checkout, run `cargo install --path .` in the repository. `eukhe` must be on `PATH`, or set `EUKHE_BIN`.
+
+## Use
 
 Inside a Tern pane:
 
@@ -29,6 +32,20 @@ eukhe-tern --no-session    # in-memory session
 ```
 
 Arguments are passed to `eukhe --mode rpc`.
+
+<p align="center">
+  <img src="docs/screenshots/light-quote.png" width="720" alt="Empty eukhe-tern session in light mode: a centered quote above the composer">
+  <img src="docs/screenshots/dark-quote.png" width="720" alt="Empty eukhe-tern session in dark mode: the same quote in the Forge grays">
+  <br><i>The empty session, light and dark.</i>
+</p>
+
+Type a prompt, use `/` for commands and `@` for workspace files. The surface follows Tern's light or dark appearance; dark mode uses the Forge (Rex) palette from the dotfiles.
+
+<p align="center">
+  <img src="docs/screenshots/light-chat.png" width="720" alt="eukhe-tern chat in light mode: the prompt, one Worked run with a thinking step and Bash tool, the reply and the composer">
+  <img src="docs/screenshots/dark-chat.png" width="720" alt="eukhe-tern chat in dark mode: the same turn in the Forge grays">
+  <br><i>A turn in chat: thinking, Bash tool, reply.</i>
+</p>
 
 ## Keys
 
@@ -55,54 +72,15 @@ Arguments are passed to `eukhe --mode rpc`.
 - `/help` — command reference
 - `/quit` — exit
 
-Typing `/` opens a native Tern completion popup anchored at the composer caret,
-covering Eukhe's built-in slash commands plus the dynamic commands returned by
-`get_commands` (skills, templates and extensions). `@` opens the workspace file
-completion. Other slash text and normal prompts go to the Eukhe backend.
+Typing `/` opens a native Tern completion popup anchored at the composer caret, covering Eukhe's built-in slash commands plus the dynamic commands returned by `get_commands` (skills, templates and extensions). `@` opens the workspace file completion. Other slash text and normal prompts go to the Eukhe backend.
 
-## How it works
-
-```
-src/main.rs      Tern session loop and RPC backend lifecycle
-src/rpc.rs       spawns `eukhe --mode rpc`, JSONL writer/reader, waker
-src/protocol.rs  typed serde frames, messages, models, state and stats
-src/model.rs     UI model: entries, tools, overlays, completions, App
-src/editor.rs    pure Draft editor (codepoint cursor, native edits, undo)
-src/autocomplete.rs slash command table, fuzzy matching, file search
-src/app.rs       exhaustive frame folding, slash commands, key handling
-src/view.rs      pure native Tern view tree
-```
-
-Tern events (`Input::Key`, `Input::Msg`, `Input::Event`) drive the same editor and
-slash-command model that the TUI uses, while all layout and drawing are native
-Tern nodes. The surface opens as `inline`, `chat: true`, `font: sans`, role
-`eukhe.session`.
-
-## Proof
-
-`cargo test` runs `tests/tern_contract.rs`, which renders the view over a fake
-Tern terminal and asserts the exact wire bytes: `chatPart` prompt/reply/working,
-`composerPart` composer/bar, the editor id the overlay anchors to, and the
-`omp.autocomplete`/`omp.select` completion list with `filter`/`selected`.
-
-For rendered screenshots, run the headless Tern scenario (faux Eukhe backend,
-no network):
-
-```sh
-STENCIL_FIXTURE_ROOT=<tern checkout>/app/tern \
-  tern shot proof/eukhe-tern.txt --out /tmp/eukhe-tern-shots
-```
-
-It produces empty → prompt+reply → `/mo` completion → Tab-accepted shots with
-their layout JSON; the completion frames render about 1400 elements, the same
-order as Tern's own `omp-autocomplete` golden (1372).
-
-## Limitations
+## Limits
 
 - One session per frontend process; `/new` replaces the active session.
-- Image clipboard paste and scheduled/heartbeat commands are not implemented;
-  the in-process RPC backend has no scheduling plane.
-- `/model` uses a native Tern list in an overlay; the full Eukhe TUI model hub
-  (roles, scoped models, tiers) is not ported.
-- `/help` lists the built-in command surface; some client-only commands still
-  print help or are forwarded to the RPC backend.
+- Scheduled and heartbeat commands are not implemented; the in-process RPC backend has no scheduling plane.
+- `/model` uses a native Tern list in an overlay; the full Eukhe TUI model hub (roles, scoped models, tiers) is not ported.
+- `/help` lists the built-in command surface; some client-only commands still print help or are forwarded to the RPC backend.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
