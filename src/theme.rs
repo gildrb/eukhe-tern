@@ -10,7 +10,6 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
    hierarchy, and a composer card that reads as the one place to type. */
 
 /* ---------- transcript column ---------- */
-.sf-card[data-role='omp.welcome'],
 .sf-card[data-role='omp.user'],
 .sf-card[data-role='omp.error'],
 .sf-col[data-role='omp.assistant'],
@@ -20,71 +19,6 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 	width: 100%;
 	max-width: 820px !important;
 	align-self: center;
-}
-
-/* ---------- welcome hero ---------- */
-.sf-card[data-role='omp.welcome'] {
-	overflow: visible !important;
-	border-radius: 0 !important;
-	background: none !important;
-	box-shadow: none !important;
-	margin-top: 0 !important;
-}
-.sf-card[data-role='omp.welcome'] > .sf-card-body {
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	gap: 0 !important;
-	padding: 52px 16px 24px !important;
-}
-.sf-col[data-role='omp.welcome.hero'] {
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	width: 100%;
-	max-width: 720px;
-	margin: 0 auto;
-	gap: 14px !important;
-}
-.sf-row[data-role='omp.welcome.chips'] {
-	display: flex;
-	flex-wrap: wrap;
-	justify-content: center;
-	align-items: center;
-	gap: 8px !important;
-	margin: 0;
-	padding: 0;
-}
-.sf-row[data-role='omp.welcome.project'] {
-	display: inline-flex;
-	align-items: center;
-	height: 28px !important;
-	gap: 5px !important;
-	padding: 0 10px !important;
-	border-radius: 999px !important;
-	background: transparent !important;
-	box-shadow: inset 0 0 0 1px var(--l2) !important;
-	font: 500 12.5px/1 var(--sans) !important;
-	letter-spacing: -0.003em;
-	color: var(--t2) !important;
-	transition:
-		background-color 0.15s var(--ease),
-		color 0.15s var(--ease),
-		box-shadow 0.15s var(--ease);
-}
-.sf-row[data-role='omp.welcome.project']:hover {
-	color: var(--t1) !important;
-	background: var(--fill-2) !important;
-	box-shadow: inset 0 0 0 1px var(--l3) !important;
-}
-.sf-row[data-role='omp.welcome.project'] .sf-icon {
-	width: 14px;
-	height: 14px;
-	color: var(--t3);
-}
-.sf-row[data-role='omp.welcome.project'] .sf-text {
-	font: inherit !important;
-	color: inherit !important;
 }
 
 /* ---------- user prompt ---------- */

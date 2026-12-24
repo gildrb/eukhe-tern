@@ -248,7 +248,7 @@ def run_scenes(endpoint: Path, out_dir: Path) -> None:
         endpoint,
         out_dir,
         "welcome",
-        classes=("sf-main", "sf-card", "sf-editor"),
+        classes=("sf-main", "sf-editor"),
         texts=("eukhe-tern", "Ask Eukhe, use / or @"),
         roles=("textbox",),
     )

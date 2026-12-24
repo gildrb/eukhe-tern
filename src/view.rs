@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use tern_sdk::ui::{
-    self, AgentStatus, Align, Anchor, BadgeSpec, CardVariant, ChecklistItem, ChecklistMode,
+    self, AgentStatus, Align, Anchor, BadgeSpec, ChecklistItem, ChecklistMode,
     ElapsedFormat, Gap, ItemStatus, MeterStyle, Node, OverlaySize, Phase as ChecklistPhase,
     RuleVariant, Span, SpinnerStyle, Status, TargetKind, Text, Tone, ToolFrame, ToolPreview, View,
 };
@@ -40,11 +40,7 @@ pub fn build_view_at(
     now_ms: u64,
 ) -> View<Msg> {
     let layout = mobile::layout_policy(features, phase);
-    let main: Vec<Node<Msg>> = if app.entries.is_empty() && !app.streaming {
-        vec![welcome(app)]
-    } else {
-        transcript_nodes(app, now_ms)
-    };
+    let main: Vec<Node<Msg>> = transcript_nodes(app, now_ms);
     let dock: Vec<Node<Msg>> = dock_nodes(app, phase, &layout);
     let layer: Option<Node<Msg>> = completion_overlay(app).or_else(|| {
         app.overlay
@@ -66,39 +62,6 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as u64)
         .unwrap_or(0)
-}
-
-fn welcome(app: &App) -> Node<Msg> {
-    let project = leaf_dir(&app.cwd);
-    let chips = ui::row()
-        .key("chips")
-        .role("omp.welcome.chips")
-        .gap(Gap::Sm)
-        .align(Align::Center)
-        .child(
-            ui::row()
-                .key("project")
-                .role("omp.welcome.project")
-                .gap(Gap::Xs)
-                .align(Align::Center)
-                .title(format!("Workspace: {}", app.cwd))
-                .child(ui::icon("folder").key("icon"))
-                .child(ui::text(project).key("name").prop("wrap", "none")),
-        );
-    ui::card()
-        .key("welcome")
-        .role("omp.welcome")
-        .prop("chatPart", "welcome")
-        .variant(CardVariant::Bare)
-        .child(
-            ui::col()
-                .key("hero")
-                .role("omp.welcome.hero")
-                .align(Align::Center)
-                .gap(Gap::Md)
-                .child(chips),
-        )
-        .into()
 }
 
 /// The transcript's blocks, in order, as `main`'s children.

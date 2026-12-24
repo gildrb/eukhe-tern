@@ -460,12 +460,3 @@ fn a_user_toggle_keeps_a_settled_tool_open() {
     assert!(says(&app, "\"collapsed\":true"));
 }
 
-#[test]
-fn welcome_hero_names_the_project_and_offers_the_chips() {
-    let app = App::new("/work/my-project".to_string());
-    let text = wire(&app);
-    assert!(text.contains("\"role\":\"omp.welcome\""), "{text}");
-    assert!(text.contains("\"role\":\"omp.welcome.project\""), "{text}");
-    assert!(text.contains("\"text\":\"my-project\""), "{text}");
-    assert!(text.contains("\"chatPart\":\"welcome\""), "{text}");
-}
