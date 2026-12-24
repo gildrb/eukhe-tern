@@ -15,11 +15,11 @@ curl -fsSL https://eukhe.com/install | sh
 # 2. Tern (macOS and Linux)
 curl -fsSL https://stencil.so/tern.sh | sh
 
-# 3. eukhe-tern (needs Rust 1.80+)
-cargo install --git https://github.com/gildrb/tern-eukhe
+# 3. eukhe-tern (needs Rust 1.85+)
+cargo install --git https://github.com/gildrb/tern-eukhe --locked
 ```
 
-From a checkout, run `cargo install --path .` in the repository. `eukhe` must be on `PATH`, or set `EUKHE_BIN`.
+From a checkout, run `cargo install --path . --locked` in the repository. `eukhe` must be on `PATH`, or set `EUKHE_BIN`.
 
 ## Use
 
