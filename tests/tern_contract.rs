@@ -466,6 +466,6 @@ fn welcome_hero_names_the_project_and_offers_the_chips() {
     let text = wire(&app);
     assert!(text.contains("\"role\":\"omp.welcome\""), "{text}");
     assert!(text.contains("\"role\":\"omp.welcome.project\""), "{text}");
-    assert!(text.contains("\"text\":\"Eukhe\""), "{text}");
+    assert!(text.contains("\"text\":\"my-project\""), "{text}");
     assert!(text.contains("\"chatPart\":\"welcome\""), "{text}");
 }

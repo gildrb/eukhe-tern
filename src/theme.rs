@@ -37,24 +37,6 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 	gap: 0 !important;
 	padding: 52px 16px 24px !important;
 }
-[data-role='omp.welcome.lockup'] {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	justify-content: center;
-	gap: 0 14px;
-	min-height: 52px;
-}
-[data-role='omp.welcome.mark'] {
-	align-items: flex-start;
-	gap: 3px;
-	animation: none !important;
-}
-[data-role='omp.welcome.wordmark'] {
-	font: 600 30px/1.05 var(--sans) !important;
-	letter-spacing: -0.035em;
-	color: var(--t1) !important;
-}
 .sf-col[data-role='omp.welcome.hero'] {
 	display: flex;
 	flex-direction: column;
@@ -103,42 +85,6 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 .sf-row[data-role='omp.welcome.project'] .sf-text {
 	font: inherit !important;
 	color: inherit !important;
-}
-[data-role='omp.welcome.tip'] {
-	display: flex;
-	justify-content: center;
-	width: 100%;
-	max-width: 560px;
-	margin-top: 2px !important;
-	gap: 8px;
-	font: 13px/1.45 var(--sans) !important;
-	color: var(--t3) !important;
-	animation: tern-welcome-in 0.5s var(--out) both !important;
-}
-[data-role='omp.welcome.tip-icon'] {
-	flex: none;
-	width: 14px;
-	height: 14px;
-	margin-top: 2px;
-	color: var(--warn);
-}
-[data-role='omp.welcome.tip-icon'] .ico {
-	width: 14px;
-	height: 14px;
-}
-[data-role='omp.welcome.tip-text'] {
-	flex: 0 1 auto;
-	text-align: center;
-}
-@keyframes tern-welcome-in {
-	from {
-		opacity: 0;
-		transform: translateY(4px);
-	}
-	to {
-		opacity: 1;
-		transform: none;
-	}
 }
 
 /* ---------- user prompt ---------- */

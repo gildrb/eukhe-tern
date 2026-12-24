@@ -70,17 +70,6 @@ fn now_ms() -> u64 {
 
 fn welcome(app: &App) -> Node<Msg> {
     let project = leaf_dir(&app.cwd);
-    let mark = ui::text("Eukhe")
-        .key("wordmark")
-        .role("omp.welcome.wordmark")
-        .tone(Tone::Accent)
-        .prop("wrap", "none");
-    let lockup = ui::row()
-        .key("lockup")
-        .role("omp.welcome.lockup")
-        .gap(Gap::Md)
-        .align(Align::Center)
-        .child(mark);
     let chips = ui::row()
         .key("chips")
         .role("omp.welcome.chips")
@@ -96,24 +85,6 @@ fn welcome(app: &App) -> Node<Msg> {
                 .child(ui::icon("folder").key("icon"))
                 .child(ui::text(project).key("name").prop("wrap", "none")),
         );
-    let tip = ui::row()
-        .key("tip")
-        .role("omp.welcome.tip")
-        .gap(Gap::Sm)
-        .align(Align::Center)
-        .child(
-            ui::icon("lightbulb")
-                .key("icon")
-                .role("omp.welcome.tip-icon")
-                .tone(Tone::Muted),
-        )
-        .child(
-            ui::text("Use / for commands, @ for files")
-                .key("text")
-                .role("omp.welcome.tip-text")
-                .tone(Tone::Muted)
-                .prop("wrap", "word"),
-        );
     ui::card()
         .key("welcome")
         .role("omp.welcome")
@@ -125,9 +96,7 @@ fn welcome(app: &App) -> Node<Msg> {
                 .role("omp.welcome.hero")
                 .align(Align::Center)
                 .gap(Gap::Md)
-                .child(lockup)
-                .child(chips)
-                .child(tip),
+                .child(chips),
         )
         .into()
 }

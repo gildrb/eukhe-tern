@@ -241,7 +241,7 @@ def run_scenes(endpoint: Path, out_dir: Path) -> None:
     wait_for(
         endpoint,
         "welcome",
-        lambda _classes, text, _nodes: "Use / for commands" in text and "Faux Model" in text,
+        lambda _classes, text, _nodes: "Faux Model" in text and "eukhe-tern" in text,
     )
     time.sleep(0.2)
     check_scene(
@@ -249,7 +249,7 @@ def run_scenes(endpoint: Path, out_dir: Path) -> None:
         out_dir,
         "welcome",
         classes=("sf-main", "sf-card", "sf-editor"),
-        texts=("Eukhe", "Use / for commands", "Ask Eukhe, use / or @"),
+        texts=("eukhe-tern", "Ask Eukhe, use / or @"),
         roles=("textbox",),
     )
 
