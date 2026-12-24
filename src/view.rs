@@ -40,7 +40,11 @@ pub fn build_view_at(
     now_ms: u64,
 ) -> View<Msg> {
     let layout = mobile::layout_policy(features, phase);
-    let main: Vec<Node<Msg>> = transcript_nodes(app, now_ms);
+    let main: Vec<Node<Msg>> = if app.entries.is_empty() && !app.streaming {
+        vec![welcome()]
+    } else {
+        transcript_nodes(app, now_ms)
+    };
     let dock: Vec<Node<Msg>> = dock_nodes(app, phase, &layout);
     let layer: Option<Node<Msg>> = completion_overlay(app).or_else(|| {
         app.overlay
@@ -62,6 +66,22 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// The pre-message screen: one centered line of prose, balanced over its
+/// lines; the composer below is the only control.
+fn welcome() -> Node<Msg> {
+    ui::col()
+        .key("welcome")
+        .role("omp.welcome")
+        .align(Align::Center)
+        .child(
+            ui::text("One is ten thousand, if he is the best.")
+                .key("quote")
+                .role("omp.welcome.quote")
+                .prop("wrap", "word"),
+        )
+        .into()
 }
 
 /// The transcript's blocks, in order, as `main`'s children.
@@ -1135,8 +1155,8 @@ fn model_chip(app: &App) -> Node<Msg> {
         .gap(Gap::Xs)
         .title("Switch model")
         .on_click(Msg::OpenModel)
-        .child(lead)
         .child(ui::text(app.model.clone()).key("name").prop("wrap", "none"))
+        .child(lead)
         .child(ui::icon("chev").key("chev"))
         .into()
 }

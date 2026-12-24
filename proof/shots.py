@@ -249,7 +249,11 @@ def run_scenes(endpoint: Path, out_dir: Path) -> None:
         out_dir,
         "welcome",
         classes=("sf-main", "sf-editor"),
-        texts=("eukhe-tern", "Ask Eukhe, use / or @"),
+        texts=(
+            "eukhe-tern",
+            "Ask Eukhe, use / or @",
+            "One is ten thousand, if he is the best.",
+        ),
         roles=("textbox",),
     )
 

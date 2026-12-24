@@ -9,6 +9,31 @@
 pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript column, calm hairlines, quiet
    hierarchy, and a composer card that reads as the one place to type. */
 
+/* ---------- pre-message screen ---------- */
+.sf-col[data-role='omp.welcome'] {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	flex: 1 1 auto;
+	box-sizing: border-box;
+	width: 100%;
+	max-width: 820px;
+	min-height: 100%;
+	margin: 0 auto;
+	padding: 0 24px 16vh !important;
+	gap: 0 !important;
+}
+.sf-text[data-role='omp.welcome.quote'] {
+	max-width: 15em;
+	margin: 0 auto !important;
+	font: 500 26px/1.3 var(--sans) !important;
+	letter-spacing: 0.005em;
+	color: var(--t2) !important;
+	text-align: center !important;
+	text-wrap: balance;
+}
+
 /* ---------- transcript column ---------- */
 .sf-card[data-role='omp.user'],
 .sf-card[data-role='omp.error'],
@@ -597,6 +622,7 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 	transition: background-color 0.15s var(--ease);
 }
 .sf-row[data-role='omp.composer.model'] {
+	padding-left: 0 !important;
 	color: var(--t1) !important;
 }
 .sf-row[data-role='omp.composer.model']:hover,
