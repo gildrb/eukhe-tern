@@ -1,8 +1,8 @@
 use serde_json::{json, Value};
 use tern_sdk::ui::{
-    self, AgentStatus, Align, Anchor, BadgeSpec, ChecklistItem, ChecklistMode, Gap, ItemStatus,
-    MeterStyle, Node, OverlaySize, Phase as ChecklistPhase, RuleVariant, SpinnerStyle, Status,
-    TargetKind, Text, Tone, ToolFrame, ToolPreview, View,
+    self, AgentStatus, Align, Anchor, BadgeSpec, ChecklistItem, ChecklistMode, ElapsedFormat, Gap,
+    ItemStatus, MeterStyle, Node, OverlaySize, Phase as ChecklistPhase, RuleVariant, Span,
+    SpinnerStyle, Status, TargetKind, Text, Tone, ToolFrame, ToolPreview, View,
 };
 
 use crate::autocomplete::{CompletionKind, COMMANDS};
@@ -242,76 +242,109 @@ fn card_status(phase: ToolPhase) -> Status {
     }
 }
 
+/// How a collapsed tool body clamps. Tern spells `none` and `children` as
+/// bare strings, so the typed builder cannot carry them; the enum keeps all
+/// four spellings in one place and the tool node maps it once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BodyPreview {
+    Lines(u32),
+    None,
+    Children,
+}
+
 /// The head facts of one tool card: title, target and its kind, meta
-/// lines, badges, note and exit code, plus the collapsed clamp. Derived
-/// once per render from the name, the raw args and the details decoded at
-/// the frame boundary — the single place the presenter families differ.
+/// lines, badges, note, exit code, frame, body clamp, and a shell run's
+/// command. Derived once per render from the name, the raw args and the
+/// details decoded at the frame boundary — the single place the presenter
+/// families differ; the body reads the command from here instead of
+/// unearthing it a second time.
 struct ToolHeadView {
     title: String,
-    target: String,
+    target: Option<String>,
     kind: TargetKind,
     meta: Vec<String>,
     badges: Vec<BadgeSpec>,
     note: Option<String>,
     exit: Option<i64>,
-    preview: ToolPreview,
+    preview: BodyPreview,
+    command: Option<String>,
+    lang: Option<String>,
+    inline: bool,
+}
+
+impl Default for ToolHeadView {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            target: None,
+            kind: TargetKind::Text,
+            meta: Vec::new(),
+            badges: Vec::new(),
+            note: None,
+            exit: None,
+            preview: BodyPreview::Lines(10),
+            command: None,
+            lang: None,
+            inline: false,
+        }
+    }
+}
+
+/// The model's intent line (`i` arg) or the command the run executes.
+fn call_intent(args: &Value) -> Option<String> {
+    arg_string(args, &["i"])
+        .map(|intent| intent.trim().to_string())
+        .filter(|intent| !intent.is_empty())
+}
+
+fn shell_command(tool: &Tool) -> String {
+    match &tool.details {
+        ToolDetails::Bash(details) if !details.command.is_empty() => details.command.clone(),
+        _ => arg_string(&tool.args, &["command", "script"]).unwrap_or_default(),
+    }
+}
+
+fn tool_path(tool: &Tool) -> Option<String> {
+    arg_string(&tool.args, &["path", "file_path"]).filter(|path| !path.is_empty())
 }
 
 fn tool_head(tool: &Tool) -> ToolHeadView {
     match tool.name.as_str() {
         "bash" | "exec" => {
+            let command = shell_command(tool);
             let mut head = ToolHeadView {
                 title: "Bash".to_string(),
-                target: arg_string(&tool.args, &["command"]).unwrap_or_default(),
-                kind: TargetKind::Command,
-                meta: Vec::new(),
-                badges: Vec::new(),
-                note: None,
-                exit: None,
-                preview: ToolPreview::Lines(10),
+                target: call_intent(&tool.args),
+                preview: BodyPreview::Children,
+                command: (!command.is_empty()).then_some(command),
+                lang: Some("bash".to_string()),
+                inline: true,
+                ..ToolHeadView::default()
             };
             if let ToolDetails::Bash(details) = &tool.details {
-                if !details.command.is_empty() {
-                    head.target = details.command.clone();
-                }
-                if details.truncated {
-                    head.badges
-                        .push(BadgeSpec::new("truncated").tone(Tone::Warning));
-                }
                 if details.cancelled {
                     head.note = Some("cancelled".to_string());
                 }
-                if let Some(code) = details.exit_code.filter(|code| *code != 0) {
-                    head.exit = Some(code);
-                }
+                head.exit = details.exit_code.filter(|code| *code != 0);
             }
             head
         }
-        "read" => path_head("Read", tool, ToolPreview::Lines(10)),
+        "read" => path_head("Read", tool, BodyPreview::None, true),
         "write" => {
-            let mut head = path_head("Write", tool, ToolPreview::Lines(8));
+            let mut head = path_head("Write", tool, BodyPreview::Lines(8), false);
             if let Some(content) = arg_string(&tool.args, &["content"]) {
                 head.meta.push(format!("{} lines", content.lines().count()));
             }
             head
         }
         "edit" | "apply_patch" | "multi_edit" => {
-            let mut head = ToolHeadView {
-                title: "Edit".to_string(),
-                target: arg_string(&tool.args, &["path", "file_path"]).unwrap_or_default(),
-                kind: TargetKind::Path,
-                meta: Vec::new(),
-                badges: Vec::new(),
-                note: None,
-                exit: None,
-                preview: ToolPreview::Lines(10),
-            };
+            let mut head = path_head("Edit", tool, BodyPreview::Lines(10), false);
             if let ToolDetails::Diff { files } = &tool.details {
-                if head.target.is_empty() {
+                if head.target.is_none() {
                     head.target = files
                         .first()
                         .map(|file| file.path.clone())
-                        .unwrap_or_default();
+                        .filter(|path| !path.is_empty());
                 }
                 let mut added = 0usize;
                 let mut removed = 0usize;
@@ -335,70 +368,57 @@ fn tool_head(tool: &Tool) -> ToolHeadView {
         "grep" | "search" => list_head("Grep", tool, TargetKind::Pattern, "matches"),
         "task" => ToolHeadView {
             title: "Task".to_string(),
-            target: args_summary(&tool.args),
-            kind: TargetKind::Text,
-            meta: Vec::new(),
-            badges: Vec::new(),
-            note: None,
-            exit: None,
-            preview: ToolPreview::Lines(6),
+            target: Some(args_summary(&tool.args)),
+            preview: BodyPreview::Lines(6),
+            ..ToolHeadView::default()
         },
         "todo" => ToolHeadView {
             title: "Todo".to_string(),
-            target: args_summary(&tool.args),
-            kind: TargetKind::Text,
-            meta: Vec::new(),
-            badges: Vec::new(),
-            note: None,
-            exit: None,
-            preview: ToolPreview::Lines(6),
+            target: Some(args_summary(&tool.args)),
+            preview: BodyPreview::Lines(6),
+            ..ToolHeadView::default()
         },
         name if name.starts_with("mcp") => ToolHeadView {
             title: name.trim_start_matches("mcp__").replace("__", " · "),
-            target: args_summary(&tool.args),
-            kind: TargetKind::Text,
-            meta: Vec::new(),
-            badges: Vec::new(),
-            note: None,
-            exit: None,
-            preview: ToolPreview::Lines(4),
+            target: Some(args_summary(&tool.args)),
+            preview: BodyPreview::Lines(4),
+            inline: true,
+            ..ToolHeadView::default()
         },
         _ => ToolHeadView {
             title: tool.name.clone(),
-            target: args_summary(&tool.args),
-            kind: TargetKind::Text,
-            meta: Vec::new(),
-            badges: Vec::new(),
-            note: None,
-            exit: None,
-            preview: ToolPreview::Tail(10),
+            target: Some(args_summary(&tool.args)),
+            preview: BodyPreview::Lines(10),
+            ..ToolHeadView::default()
         },
     }
 }
 
-fn path_head(title: &str, tool: &Tool, preview: ToolPreview) -> ToolHeadView {
+fn path_head(
+    title: &str,
+    tool: &Tool,
+    preview: BodyPreview,
+    inline: bool,
+) -> ToolHeadView {
     ToolHeadView {
         title: title.to_string(),
-        target: arg_string(&tool.args, &["path", "file_path"]).unwrap_or_default(),
+        target: tool_path(tool),
         kind: TargetKind::Path,
-        meta: Vec::new(),
-        badges: Vec::new(),
-        note: None,
-        exit: None,
         preview,
+        inline,
+        ..ToolHeadView::default()
     }
 }
 
 fn list_head(title: &str, tool: &Tool, kind: TargetKind, what: &str) -> ToolHeadView {
     let mut head = ToolHeadView {
         title: title.to_string(),
-        target: arg_string(&tool.args, &["pattern", "query", "path"]).unwrap_or_default(),
+        target: arg_string(&tool.args, &["pattern", "query", "path"])
+            .filter(|target| !target.is_empty()),
         kind,
-        meta: Vec::new(),
-        badges: Vec::new(),
-        note: None,
-        exit: None,
-        preview: ToolPreview::Lines(12),
+        preview: BodyPreview::Lines(12),
+        inline: true,
+        ..ToolHeadView::default()
     };
     let count = tool.output.lines().filter(|line| !line.is_empty()).count();
     if count > 0 {
@@ -437,7 +457,7 @@ fn args_summary(args: &Value) -> String {
 fn tool_node(tool: &Tool, now_ms: u64) -> Node<Msg> {
     let phase = tool.tool_status();
     let head = tool_head(tool);
-    let body = tool_body(tool);
+    let body = tool_body(tool, &head, now_ms);
     // A call sealed without a final result is cancelled, whatever the
     // family's own note says.
     let note = head
@@ -447,13 +467,28 @@ fn tool_node(tool: &Tool, now_ms: u64) -> Node<Msg> {
         .key(tool.id.clone())
         .role(format!("omp.tool.{}", tool.name))
         .title(head.title)
-        .target(head.target)
         .target_kind(head.kind)
         .status(card_status(phase))
-        .frame(ToolFrame::Card)
+        .frame(if head.inline {
+            ToolFrame::Inline
+        } else {
+            ToolFrame::Card
+        })
         .collapsible(!body.is_empty())
         // A live call streams its body open; everything settled folds.
         .collapsed(phase != ToolPhase::Running);
+    if let Some(target) = head.target {
+        node = node.target(target);
+    }
+    if let Some(command) = head.command {
+        node = node.prop("command", command);
+    }
+    if let Some(lang) = head.lang {
+        node = node.prop("lang", lang);
+    }
+    if let Some(intent) = call_intent(&tool.args) {
+        node = node.intent(intent);
+    }
     if !head.meta.is_empty() {
         let meta: Vec<Text> = head.meta.into_iter().map(Text::from).collect();
         node = node.meta(meta);
@@ -468,7 +503,11 @@ fn tool_node(tool: &Tool, now_ms: u64) -> Node<Msg> {
         node = node.exit(exit);
     }
     if !body.is_empty() {
-        node = node.preview(head.preview);
+        node = match head.preview {
+            BodyPreview::Lines(lines) => node.preview(ToolPreview::Lines(lines)),
+            BodyPreview::None => node.prop("preview", "none"),
+            BodyPreview::Children => node.prop("preview", "children"),
+        };
     }
     node = node.children(body);
     match phase {
@@ -489,38 +528,31 @@ fn tool_node(tool: &Tool, now_ms: u64) -> Node<Msg> {
 /// The body nodes of one tool card, by presenter family (tool-cards §3).
 /// Unknown shapes fall back to the default presenter's `ansi` body, never
 /// to nothing.
-fn tool_body(tool: &Tool) -> Vec<Node<Msg>> {
+fn tool_body(tool: &Tool, head: &ToolHeadView, now_ms: u64) -> Vec<Node<Msg>> {
     match tool.name.as_str() {
-        "bash" | "exec" => {
-            let mut nodes = Vec::new();
-            if let ToolDetails::Bash(details) = &tool.details {
-                if !details.command.is_empty() {
-                    nodes.push(ui::code(details.command.clone()).lang("sh").into());
+        "bash" | "exec" => bash_body(tool, head, now_ms),
+        "read" => {
+            let source = tool.output.clone();
+            if source.trim().is_empty() {
+                ansi_body(tool)
+            } else {
+                let mut code = ui::code(source).numbers(true).wrap(true);
+                if let Some(path) = tool_path(tool) {
+                    code = code.path(path);
                 }
-            }
-            if !tool.output.is_empty() {
-                nodes.push(ui::ansi(tool.output.clone()).into());
-            }
-            nodes
-        }
-        "read" | "write" => {
-            // The write presenter shows the content being written, the
-            // read one the lines that came back; both as numbered code.
-            let source = match tool.name.as_str() {
-                "write" => arg_string(&tool.args, &["content"]).unwrap_or_default(),
-                _ => String::new(),
-            };
-            let source = if source.is_empty() {
-                tool.output.clone()
-            } else {
-                source
-            };
-            if source.is_empty() {
-                Vec::new()
-            } else {
-                vec![ui::code(source).numbers(true).into()]
+                vec![code.into()]
             }
         }
+        "write" => match arg_string(&tool.args, &["content"]).filter(|content| !content.is_empty()) {
+            Some(content) => {
+                let mut code = ui::code(content).numbers(true).wrap(true);
+                if let Some(path) = tool_path(tool) {
+                    code = code.path(path);
+                }
+                vec![code.into()]
+            }
+            None => ansi_body(tool),
+        },
         "edit" | "apply_patch" | "multi_edit" => match &tool.details {
             ToolDetails::Diff { files } => files
                 .iter()
@@ -535,14 +567,7 @@ fn tool_body(tool: &Tool) -> Vec<Node<Msg>> {
                 .collect(),
             _ => ansi_body(tool),
         },
-        "glob" | "find" | "grep" | "search" => {
-            let lines: Vec<String> = tool.output.lines().map(str::to_string).collect();
-            if lines.is_empty() {
-                Vec::new()
-            } else {
-                vec![ui::rows(lines).into()]
-            }
-        }
+        "glob" | "find" | "grep" | "search" => file_list(tool),
         "task" => vec![agent_node(tool)],
         "todo" => todo_body(tool),
         name if name.starts_with("mcp") => json_body(tool),
@@ -552,10 +577,150 @@ fn tool_body(tool: &Tool) -> Vec<Node<Msg>> {
 
 fn ansi_body(tool: &Tool) -> Vec<Node<Msg>> {
     if tool.output.is_empty() {
-        Vec::new()
+        vec![ui::text(vec![Span::new("(no output)").style("muted")])
+            .prop("wrap", "word")
+            .into()]
     } else {
         vec![ui::ansi(tool.output.clone()).into()]
     }
+}
+
+/// A listed path as spans: the directory muted, the file name strong.
+fn path_spans(path: &str) -> Vec<Span> {
+    match path.rfind('/') {
+        Some(cut) => vec![
+            Span::new(&path[..=cut]).style("muted"),
+            Span::new(&path[cut + 1..]).style("strong"),
+        ],
+        None => vec![Span::new(path).style("strong")],
+    }
+}
+
+/// omp's search result list (`omp.tool.files`): one `omp.tool.file` row
+/// per line with a folder or file icon and the path split into its muted
+/// directory and strong name.
+fn file_list(tool: &Tool) -> Vec<Node<Msg>> {
+    let lines: Vec<&str> = tool
+        .output
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    if lines.is_empty() {
+        return ansi_body(tool);
+    }
+    let mut list = ui::col().key("files").role("omp.tool.files").prop("gap", "none");
+    for line in lines {
+        let icon = if line.ends_with('/') { "folder" } else { "file" };
+        list = list.child(
+            ui::row()
+                .role("omp.tool.file")
+                .child(ui::icon(icon))
+                .child(ui::text(path_spans(line)).prop("wrap", "none")),
+        );
+    }
+    vec![list.into()]
+}
+
+/// omp's bash run box (`RunBox`/`RunInput`/`RunOutput`/`RunFoot` in
+/// `ui/tools/run.tsx`): one `col role=omp.run` holding the command as
+/// `code` (`omp.tool.bash.command`, key `input`, 6-line preview), the
+/// output as `ansi` (`omp.tool.bash.output`, key `output`, following its
+/// 10-line tail), and the foot row (`omp.run.foot`: state word, short
+/// elapsed time, muted facts).
+fn bash_body(tool: &Tool, head: &ToolHeadView, now_ms: u64) -> Vec<Node<Msg>> {
+    let mut boxed: Vec<Node<Msg>> = Vec::new();
+    if let Some(command) = head.command.as_deref().filter(|command| !command.trim().is_empty()) {
+        boxed.push(
+            ui::code(command.trim_end())
+                .key("input")
+                .role("omp.tool.bash.command")
+                .lang("bash")
+                .wrap(true)
+                .prop("preview", json!({ "lines": 6 }))
+                .into(),
+        );
+    }
+    if !tool.output.trim().is_empty() {
+        boxed.push(
+            ui::ansi(tool.output.clone())
+                .key("output")
+                .role("omp.tool.bash.output")
+                .follow(true)
+                .prop("preview", json!({ "lines": 10 }))
+                .into(),
+        );
+    }
+    let phase = tool.tool_status();
+    let exit_code = match &tool.details {
+        ToolDetails::Bash(details) => details.exit_code,
+        _ => None,
+    };
+    let (state, tone) = match phase {
+        ToolPhase::Pending | ToolPhase::Running => ("Running".to_string(), "pending"),
+        ToolPhase::Cancelled => ("Cancelled".to_string(), "muted"),
+        ToolPhase::Errored => ("Failed".to_string(), "error"),
+        ToolPhase::Done => match exit_code.filter(|code| *code != 0) {
+            Some(code) => (format!("exit {code}"), "error"),
+            None => ("Done".to_string(), "success"),
+        },
+    };
+    let mut foot: Vec<Node<Msg>> = vec![ui::text(state)
+        .key("state")
+        .role("omp.run.state")
+        .prop("tone", tone)
+        .into()];
+    match phase {
+        ToolPhase::Pending | ToolPhase::Running | ToolPhase::Cancelled => {
+            if let Some(start) = tool.started_at_ms {
+                foot.push(
+                    ui::elapsed()
+                        .key("time")
+                        .role("omp.run.time")
+                        .age(now_ms.saturating_sub(start) as i64)
+                        .format(ElapsedFormat::Short)
+                        .into(),
+                );
+            }
+        }
+        ToolPhase::Done | ToolPhase::Errored => {
+            if let (Some(start), Some(end)) = (tool.started_at_ms, tool.ended_at_ms) {
+                let took = end.saturating_sub(start);
+                foot.push(
+                    ui::elapsed()
+                        .key("time")
+                        .role("omp.run.time")
+                        .age(took as i64)
+                        .stopped(took)
+                        .format(ElapsedFormat::Short)
+                        .into(),
+                );
+            }
+        }
+    }
+    let truncated = matches!(&tool.details, ToolDetails::Bash(details) if details.truncated);
+    if truncated {
+        foot.push(
+            ui::text(vec![Span::new("output truncated").style("warning")])
+                .key("facts")
+                .role("omp.run.facts")
+                .prop("wrap", "word")
+                .into(),
+        );
+    }
+    boxed.push(
+        ui::row()
+            .key("foot")
+            .role("omp.run.foot")
+            .prop("gap", "sm")
+            .prop("align", "center")
+            .children(foot)
+            .into(),
+    );
+    let mut run_box = ui::col().key("run").role("omp.run").prop("gap", "none");
+    if matches!(phase, ToolPhase::Errored) {
+        run_box = run_box.prop("tone", "error");
+    }
+    vec![run_box.children(boxed).into()]
 }
 
 /// One subagent row per call: the aggregate call stands in for the agents

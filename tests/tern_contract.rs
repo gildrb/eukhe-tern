@@ -151,7 +151,9 @@ fn chat_wire_matches_the_omp_contract() {
     assert!(says(&app_with_turn(), "\"chatPart\":\"reply\""));
     assert!(says(&app_with_turn(), "\"k\":\"tool\""));
     assert!(says(&app_with_turn(), "\"role\":\"omp.tool.bash\""));
-    assert!(says(&app_with_turn(), "\"targetKind\":\"command\""));
+    assert!(says(&app_with_turn(), "\"frame\":\"inline\""));
+    assert!(says(&app_with_turn(), "\"command\":\"ls\""));
+    assert!(says(&app_with_turn(), "\"lang\":\"bash\""));
     assert!(says(&app_with_turn(), "\"took\":2000"));
     assert!(says(&app_with_turn(), "\"composerPart\":\"composer\""));
     assert!(says(&app_with_turn(), "\"composerPart\":\"bar\""));
@@ -238,10 +240,12 @@ fn tool_cards_render_per_presenter_family() {
     app.entries.push(Entry::tool(mcp));
 
     let text = wire(&app);
-    // bash: exit and truncation in the head, code + ansi in the body.
+    // bash: inline run box, exit code, Failed state and truncation fact.
     assert!(text.contains("\"role\":\"omp.tool.bash\""), "{text}");
+    assert!(text.contains("\"frame\":\"inline\""), "{text}");
     assert!(text.contains("\"exit\":2"), "{text}");
-    assert!(text.contains("\"truncated\""), "{text}");
+    assert!(text.contains("output truncated"), "{text}");
+    assert!(text.contains("\"role\":\"omp.run.state\""), "{text}");
     assert!(text.contains("\"k\":\"ansi\""), "{text}");
     // read: numbered code.
     assert!(text.contains("\"role\":\"omp.tool.read\""), "{text}");
