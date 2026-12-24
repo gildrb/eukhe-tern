@@ -62,13 +62,26 @@ fn welcome(app: &App) -> Node<Msg> {
         .key("welcome")
         .role("omp.welcome")
         .prop("chatPart", "welcome")
-        .child(ui::text("Eukhe").tone(Tone::Accent))
-        .child(ui::text(format!("{} · {}", app.model, app.cwd)).tone(Tone::Muted))
-        .child(ui::text("Ask anything. Type / for commands, @ for files.").tone(Tone::Muted));
-    if let Some(name) = app.session_name.as_deref().filter(|name| !name.is_empty()) {
-        card = card.child(ui::text(name).tone(Tone::Muted));
-    }
-    card.into()
+        .child(lockup)
+        .child(
+            ui::row()
+                .key("tip")
+                .role("omp.welcome.tip")
+                .gap(Gap::Sm)
+                .align(Align::Start)
+                .child(
+                    ui::icon("lightbulb")
+                        .key("icon")
+                        .role("omp.welcome.tip-icon"),
+                )
+                .child(
+                    ui::text(format!("{} · Type / for commands · @ for files", app.model))
+                        .key("text")
+                        .role("omp.welcome.tip-text")
+                        .prop("wrap", "word"),
+                ),
+        )
+        .into()
 }
 
 enum Group {
@@ -243,14 +256,7 @@ fn dock_nodes(app: &App) -> Vec<Node<Msg>> {
                 .into(),
         );
     }
-    rows.push(
-        ui::col()
-            .key("composer")
-            .prop("composerPart", "composer")
-            .prop("markdown", true)
-            .children(composer_children)
-            .into(),
-    );
+    rows.push(ui::col().key("composer").child(composer_column(app)).into());
     rows
 }
 
@@ -287,11 +293,74 @@ fn composer_column(app: &App) -> Node<Msg> {
             .prop("composerPart", "attachments")
             .hidden(true),
     );
-    if !app.thinking.is_empty() {
-        bar = bar.child(
-            ui::text(format!("thinking {}", app.thinking))
-                .tone(Tone::Muted)
-                .prop("composerPart", "effort"),
+    column = column.child(
+        ui::row()
+            .key("line")
+            .role("omp.composer.line")
+            .prop("composerPart", "fold-row")
+            .align(Align::Start)
+            .gap(Gap::Sm)
+            .child(
+                ui::editor()
+                    .key("input")
+                    .text(app.draft.text().to_string())
+                    .cursor(app.draft.cursor_utf16())
+                    .placeholder("Ask Eukhe — / commands · @ files")
+                    .sendable(true)
+                    .max_lines(18u32)
+                    .grow(1.0)
+                    .on_focus(Msg::Focus),
+            ),
+    );
+    column.child(composer_bar(app)).into()
+}
+
+fn model_chip(app: &App) -> Node<Msg> {
+    let lead: Node<Msg> = if app.thinking.is_empty() || app.thinking == "off" {
+        ui::icon("model").key("icon").into()
+    } else {
+        ui::effort(app.thinking.clone())
+            .key("effort")
+            .role("omp.composer.model.effort")
+            .title(format!("Thinking effort: {}", app.thinking))
+            .on_click(Msg::OpenModel)
+            .into()
+    };
+    ui::row()
+        .key("model")
+        .role("omp.composer.model")
+        .prop("composerPart", "model")
+        .align(Align::Center)
+        .gap(Gap::Xs)
+        .title("Switch model")
+        .on_click(Msg::OpenModel)
+        .child(lead)
+        .child(ui::text(app.model.clone()).key("name").prop("wrap", "none"))
+        .child(ui::icon("chev").key("chev"))
+        .into()
+}
+
+fn composer_bar(app: &App) -> Node<Msg> {
+    let mut bar = ui::row()
+        .key("bar")
+        .role("omp.composer.bar")
+        .prop("composerPart", "bar")
+        .align(Align::Center)
+        .gap(Gap::Sm)
+        .prop("responsive", true)
+        .child(model_chip(app));
+    let mut extras = ui::status()
+        .key("extras")
+        .role("omp.composer.extras")
+        .prop("composerPart", "extras")
+        .grow(1.0)
+        .transparent(true);
+    if let Some(name) = app.session_name.as_deref().filter(|name| !name.is_empty()) {
+        extras = extras.child(
+            ui::seg(name.to_string())
+                .key("session")
+                .role("omp.composer.fact")
+                .tone(Tone::Muted),
         );
     }
     bar = bar.child(extras);
