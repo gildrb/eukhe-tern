@@ -108,7 +108,7 @@ fn welcome(app: &App) -> Node<Msg> {
                 .tone(Tone::Muted),
         )
         .child(
-            ui::text("Type / for commands · @ for files")
+            ui::text("Use / for commands, @ for files")
                 .key("text")
                 .role("omp.welcome.tip-text")
                 .tone(Tone::Muted)
@@ -1081,7 +1081,7 @@ fn composer_column(app: &App, phase: mobile::Phase) -> Node<Msg> {
                     .key("input")
                     .text(app.draft.text().to_string())
                     .cursor(app.draft.cursor_utf16())
-                    .placeholder("Ask Eukhe — / commands · @ files")
+                    .placeholder("Ask Eukhe, use / or @")
                     .typeahead(props.typeahead)
                     .sendable(props.sendable)
                     .max_lines(18u32)
