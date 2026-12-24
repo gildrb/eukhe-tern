@@ -6,10 +6,10 @@
 
 /// The eukhe-tern surface sheet. Install it with
 /// [`tern_sdk::Session::stylesheet`] under a stable name such as `"theme"`.
-pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript column, calm hairlines, quiet
-   hierarchy, and a composer card that reads as the one place to type.
-   Every color is a Tern theme variable, so the surface follows the terminal's
-   light or dark theme instead of carrying its own palette. */
+pub const STYLESHEET: &str = r##"/* Local Studio: centered reading column, calm hairlines, quiet hierarchy, and
+   a composer card that reads as the one place to type. Every color is a Tern
+   theme variable, so the surface follows the terminal's light or dark theme
+   instead of carrying its own palette. */
 
 /* ---------- pre-message screen ---------- */
 .sf-col[data-role='omp.welcome'] {
@@ -19,7 +19,7 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 	justify-content: center;
 	box-sizing: border-box;
 	width: 100%;
-	max-width: 820px;
+	max-width: var(--rd-measure, 820px);
 	/* The transcript area above the composer: window minus chrome, dock and
 	   the main column's own padding. */
 	height: calc(100vh - 255px);
@@ -39,6 +39,9 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 }
 
 /* ---------- transcript column ---------- */
+/* One reading column (Tern's --rd-measure) owns the transcript, the fold
+   engine's work rows and the composer, so replies, tool lines, thinking rails
+   and the input card all share an edge. */
 .sf-card[data-role='omp.user'],
 .sf-card[data-role='omp.error'],
 .sf-col[data-role='omp.assistant'],
@@ -46,7 +49,7 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 .sf-rule {
 	box-sizing: border-box;
 	width: 100%;
-	max-width: 820px !important;
+	max-width: var(--rd-measure, 820px) !important;
 	align-self: center;
 }
 
@@ -139,9 +142,9 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 }
 
 /* ---------- thinking disclosure ---------- */
+/* Placement belongs to Tern's work fold: its rail sits on the work lines'
+   icon column and its text on their text column. Only the type is ours. */
 .sf-section[data-role^='omp.thinking'] > .sf-section-head {
-	gap: 6px !important;
-	min-height: 26px !important;
 	font: 400 12.5px/1.3 var(--sans) !important;
 	letter-spacing: -0.003em;
 	color: var(--t3) !important;
@@ -150,9 +153,6 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 	color: var(--t1) !important;
 }
 .sf-section[data-role^='omp.thinking'] > .sf-section-body {
-	margin: 4px 0 2px 4px !important;
-	padding: 0 0 0 12px !important;
-	box-shadow: inset 2px 0 0 var(--l2) !important;
 	font: 12.5px/20px var(--sans) !important;
 	color: var(--t3) !important;
 }
@@ -394,7 +394,7 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 	align-self: center;
 	box-sizing: border-box;
 	width: 100%;
-	max-width: 820px;
+	max-width: var(--rd-measure, 820px);
 	min-height: 26px;
 	height: 26px;
 	margin: 0 auto 4px;
@@ -411,13 +411,13 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 	align-self: center;
 	box-sizing: border-box;
 	width: 100%;
-	max-width: 820px;
+	max-width: var(--rd-measure, 820px);
 }
 .sf-col:not([data-role]):has(> [data-role^='omp.editor']) {
 	align-self: center;
 	box-sizing: border-box;
 	width: 100%;
-	max-width: 820px;
+	max-width: var(--rd-measure, 820px);
 	margin: 0 auto;
 }
 .sf-col:not([data-role]):has(> [data-role^='omp.editor'])::before,
@@ -429,8 +429,8 @@ pub const STYLESHEET: &str = r##"/* Local Studio: centered 820px transcript colu
 	isolation: isolate;
 	align-self: center !important;
 	box-sizing: border-box !important;
-	width: calc(100% - 32px) !important;
-	max-width: 820px !important;
+	width: 100% !important;
+	max-width: var(--rd-measure, 820px) !important;
 	min-height: 44px !important;
 	margin: 0 auto 8px !important;
 	padding: 14px 16px 8px !important;
