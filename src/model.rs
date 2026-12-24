@@ -1,7 +1,6 @@
 use crate::autocomplete::CompletionState;
 use crate::editor::Draft;
 use crate::protocol::{AgentMessage, CommandInfo, ContentBlock, ModelInfo};
-use crate::rpc::Rpc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
@@ -23,6 +22,9 @@ impl Block {
 #[derive(Clone, Debug)]
 pub enum Msg {
     Focus,
+    Submit,
+    Stop,
+    OpenModel,
     SelectItem(String),
     ActivateItem(String),
 }
@@ -126,7 +128,6 @@ pub enum Overlay {
 }
 
 pub struct App {
-    pub rpc: Rpc,
     pub entries: Vec<Entry>,
     pub draft: Draft,
     pub history: Vec<String>,
@@ -155,10 +156,9 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(rpc: Rpc, cwd: String) -> Self {
+    pub fn new(cwd: String) -> Self {
         let files = crate::autocomplete::load_workspace_files(&cwd);
         Self {
-            rpc,
             entries: Vec::new(),
             draft: Draft::new(),
             history: Vec::new(),

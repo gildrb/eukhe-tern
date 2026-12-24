@@ -53,12 +53,6 @@ impl Draft {
         self.cursor = 0;
     }
 
-    pub fn take(&mut self) -> String {
-        self.record();
-        self.cursor = 0;
-        std::mem::take(&mut self.text)
-    }
-
     pub fn insert(&mut self, insertion: &str) {
         self.record();
         let byte = self.byte_offset(self.cursor);

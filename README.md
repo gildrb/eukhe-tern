@@ -78,6 +78,25 @@ slash-command model that the TUI uses, while all layout and drawing are native
 Tern nodes. The surface opens as `inline`, `chat: true`, `font: sans`, role
 `eukhe.session`.
 
+## Proof
+
+`cargo test` runs `tests/tern_contract.rs`, which renders the view over a fake
+Tern terminal and asserts the exact wire bytes: `chatPart` prompt/reply/working,
+`composerPart` composer/bar, the editor id the overlay anchors to, and the
+`omp.autocomplete`/`omp.select` completion list with `filter`/`selected`.
+
+For rendered screenshots, run the headless Tern scenario (faux Eukhe backend,
+no network):
+
+```sh
+STENCIL_FIXTURE_ROOT=<tern checkout>/app/tern \
+  tern shot proof/eukhe-tern.txt --out /tmp/eukhe-tern-shots
+```
+
+It produces empty → prompt+reply → `/mo` completion → Tab-accepted shots with
+their layout JSON; the completion frames render about 1400 elements, the same
+order as Tern's own `omp-autocomplete` golden (1372).
+
 ## Limitations
 
 - One session per frontend process; `/new` replaces the active session.

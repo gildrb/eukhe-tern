@@ -1,10 +1,4 @@
-mod app;
-mod autocomplete;
-mod editor;
-mod model;
-mod protocol;
-mod rpc;
-mod view;
+use eukhe_tern::{app, model, protocol, rpc::Rpc, view};
 
 use std::time::Duration;
 
@@ -14,7 +8,6 @@ use app::{
 };
 use model::{App, Msg};
 use protocol::Frame;
-use rpc::Rpc;
 use tern_sdk::wire::{feature, Event, Font};
 use tern_sdk::{Input, Options, Session, SurfaceOptions};
 use view::{build_view, EDITOR_ID};
@@ -45,7 +38,7 @@ fn run() -> Result<(), String> {
                 .to_string()
         })?;
     let waker = session.waker();
-    let rpc = Rpc::start(&args, waker)?;
+    let mut rpc = Rpc::start(&args, waker)?;
     let surface = session
         .open(
             SurfaceOptions::inline()
@@ -59,8 +52,8 @@ fn run() -> Result<(), String> {
     let cwd = std::env::current_dir()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| ".".to_string());
-    let mut app = App::new(rpc, cwd);
-    if let Err(error) = initial_commands(&mut app.rpc) {
+    let mut app = App::new(cwd);
+    if let Err(error) = initial_commands(&mut rpc) {
         let _ = session.close();
         return Err(error);
     }
@@ -73,7 +66,7 @@ fn run() -> Result<(), String> {
         .map_err(|error| format!("failed to focus editor: {error}"))?;
     let surface_id = session.surface_id(surface).to_string();
     loop {
-        drain_events(&mut app);
+        drain_events(&mut app, &rpc);
         if app.dirty {
             session
                 .render(surface, build_view(&app))
@@ -89,8 +82,8 @@ fn run() -> Result<(), String> {
             Some(Duration::from_millis(16))
         };
         match session.next(timeout) {
-            Ok(Some(Input::Key(key))) => handle_key(&mut app, &key),
-            Ok(Some(Input::Msg(msg, _))) => handle_msg(&mut app, msg),
+            Ok(Some(Input::Key(key))) => handle_key(&mut rpc, &mut app, &key),
+            Ok(Some(Input::Msg(msg, _))) => handle_msg(&mut rpc, &mut app, msg),
             Ok(Some(Input::Event(Event::Edit(edit)))) => {
                 apply_native_edit(&mut app, &edit);
             }
@@ -98,7 +91,7 @@ fn run() -> Result<(), String> {
                 undo_draft(&mut app);
             }
             Ok(Some(Input::Event(Event::Send(send)))) => {
-                submit_text(&mut app, send.text);
+                submit_text(&mut rpc, &mut app, send.text);
             }
             Ok(Some(Input::Event(Event::Gone(gone)))) => {
                 if gone.sf.as_deref() == Some(surface_id.as_str())
@@ -126,8 +119,8 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
-fn drain_events(app: &mut App) {
-    while let Ok(message) = app.rpc.events().try_recv() {
+fn drain_events(app: &mut App, rpc: &Rpc) {
+    while let Ok(message) = rpc.events().try_recv() {
         match message {
             Some(line) => {
                 if let Some(frame) = Frame::parse(&line) {

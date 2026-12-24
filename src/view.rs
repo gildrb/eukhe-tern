@@ -1,11 +1,13 @@
+use serde_json::json;
 use tern_sdk::ui::{
-    self, Anchor, Gap, Node, OverlaySize, RuleVariant, Status, TargetKind, Tone, ToolPreview, View,
+    self, Align, Anchor, Gap, MeterStyle, Node, OverlaySize, RuleVariant, SpinnerStyle, Status,
+    TargetKind, Tone, ToolPreview, View,
 };
 
 use crate::autocomplete::{CompletionKind, COMMANDS};
 use crate::model::{App, Block, Entry, ModelChoice, Msg, Overlay, Tool, ToolStatus};
 
-pub const EDITOR_ID: &str = "dock.composer.ed";
+pub const EDITOR_ID: &str = "dock.composer.editor.line.input";
 
 pub fn build_view(app: &App) -> View<Msg> {
     let main: Vec<Node<Msg>> = if app.entries.is_empty() && !app.streaming {
@@ -27,8 +29,38 @@ pub fn build_view(app: &App) -> View<Msg> {
 }
 
 fn welcome(app: &App) -> Node<Msg> {
-    let mut card = ui::card()
+    let mark = ui::col()
+        .key("mark")
+        .role("omp.welcome.mark")
+        .child(
+            ui::text("Eukhe")
+                .key("wordmark")
+                .role("omp.welcome.wordmark")
+                .tone(Tone::Accent)
+                .prop("wrap", "none"),
+        )
+        .child(
+            ui::text(format!("v{}", env!("CARGO_PKG_VERSION")))
+                .key("version")
+                .role("omp.welcome.version")
+                .tone(Tone::Muted)
+                .prop("wrap", "none"),
+        );
+    let lockup = ui::row()
+        .key("lockup")
+        .role("omp.welcome.lockup")
+        .gap(Gap::Md)
+        .align(Align::Center)
+        .child(
+            ui::icon("sparkle")
+                .key("logo")
+                .role("omp.welcome.logo")
+                .tone(Tone::Accent),
+        )
+        .child(mark);
+    ui::card()
         .key("welcome")
+        .role("omp.welcome")
         .prop("chatPart", "welcome")
         .child(ui::text("Eukhe").tone(Tone::Accent))
         .child(ui::text(format!("{} · {}", app.model, app.cwd)).tone(Tone::Muted))
@@ -149,10 +181,12 @@ fn tool_node(tool: &Tool) -> Node<Msg> {
         ToolStatus::Error => Status::Error,
     };
     let mut node = ui::tool(tool.name.clone())
+        .role(format!("omp.tool.{}", tool.name))
         .title(title)
         .target(target)
         .target_kind(kind)
         .status(status)
+        .prop("frame", "card")
         .collapsible(true)
         .collapsed(true)
         .preview(ToolPreview::Tail(6));
@@ -177,31 +211,37 @@ fn dock_nodes(app: &App) -> Vec<Node<Msg>> {
         rows.push(
             ui::row()
                 .key("working")
+                .role("omp.working")
                 .gap(Gap::Sm)
+                .align(Align::Center)
                 .prop("chatPart", "working")
-                .child(ui::spinner().style(ui::SpinnerStyle::Starburst))
-                .child(ui::text(if app.queued == 0 {
-                    "Working…".to_string()
-                } else {
-                    format!("Working… ({} queued)", app.queued)
-                }))
+                .child(
+                    ui::spinner()
+                        .key("spinner")
+                        .style(SpinnerStyle::Starburst)
+                        .tone(Tone::Accent),
+                )
+                .child(ui::text("·").key("sep").tone(Tone::Muted))
+                .child(
+                    ui::shimmer(if app.queued == 0 {
+                        "Working…".to_string()
+                    } else {
+                        format!("Working… ({} queued)", app.queued)
+                    })
+                    .key("label")
+                    .role("omp.working.label"),
+                )
                 .into(),
         );
     }
-    let mut composer_children: Vec<Node<Msg>> = vec![
-        ui::editor()
-            .key("ed")
-            .text(app.draft.text().to_string())
-            .cursor(app.draft.cursor_utf16())
-            .placeholder("Ask Eukhe — / commands · @ files")
-            .sendable(true)
-            .max_lines(12u32)
-            .on_focus(Msg::Focus)
-            .into(),
-        composer_bar(app),
-    ];
     if let Some(note) = app.note.as_deref().filter(|note| !note.is_empty()) {
-        composer_children.push(ui::text(note.to_string()).tone(Tone::Muted).into());
+        rows.push(
+            ui::text(note.to_string())
+                .key("note")
+                .tone(Tone::Muted)
+                .prop("chatPart", "notice")
+                .into(),
+        );
     }
     rows.push(
         ui::col()
@@ -214,12 +254,38 @@ fn dock_nodes(app: &App) -> Vec<Node<Msg>> {
     rows
 }
 
-fn composer_bar(app: &App) -> Node<Msg> {
-    let mut bar = ui::row().key("bar").prop("composerPart", "bar").child(
+fn composer_column(app: &App) -> Node<Msg> {
+    let mut column = ui::col()
+        .key("editor")
+        .role("omp.editor")
+        .prop("composerPart", "composer")
+        .prop("markdown", true)
+        .prop("foldUnfocused", true);
+    if app.context_window > 0 {
+        let share = app.context_percent() / 100.0;
+        column = column.child(
+            ui::meter()
+                .key("context")
+                .role("omp.composer.context")
+                .style(MeterStyle::Bar)
+                .value(share.clamp(0.0, 1.0))
+                .label(format!("{:.0}%", app.context_percent()))
+                .total(compact_count(app.context_window))
+                .prop("thresholds", json!({"warn": 0.6, "bad": 0.85}))
+                .title(format!(
+                    "Context {:.0}% used\n{} of {} tokens",
+                    app.context_percent(),
+                    compact_count(app.context_tokens),
+                    compact_count(app.context_window)
+                )),
+        );
+    }
+    column = column.child(
         ui::row()
-            .key("model")
-            .prop("composerPart", "model")
-            .child(ui::text(app.model.clone())),
+            .key("chips")
+            .role("omp.composer.chips")
+            .prop("composerPart", "attachments")
+            .hidden(true),
     );
     if !app.thinking.is_empty() {
         bar = bar.child(
@@ -228,50 +294,36 @@ fn composer_bar(app: &App) -> Node<Msg> {
                 .prop("composerPart", "effort"),
         );
     }
-    bar = bar.child(ui::row().key("gap").grow(1.0));
-    if let Some(name) = app.session_name.as_deref().filter(|name| !name.is_empty()) {
+    bar = bar.child(extras);
+    if app.cost > 0.0 {
         bar = bar.child(
-            ui::text(name.to_string())
-                .tone(Tone::Muted)
-                .prop("composerPart", "extras"),
+            ui::text(format!("${:.2}", app.cost))
+                .key("usage")
+                .role("omp.composer.usage")
+                .prop("composerPart", "usage")
+                .title("Session cost")
+                .prop("wrap", "none"),
         );
     }
-    if app.context_window > 0 {
-        let cost = if app.cost > 0.0 {
-            format!(" · ${:.2}", app.cost)
-        } else {
-            String::new()
-        };
+    if app.streaming {
         bar = bar.child(
-            ui::text(format!(
-                "{} / {} ({:.0}%){}",
-                compact_count(app.context_tokens),
-                compact_count(app.context_window),
-                app.context_percent(),
-                cost
-            ))
-            .tone(context_tone(app.context_percent()))
-            .prop("composerPart", "usage"),
+            ui::text("Stop")
+                .key("stop")
+                .role("omp.composer.stop")
+                .title("Stop  Esc")
+                .tone(Tone::Error)
+                .on_click(Msg::Stop),
+        );
+    } else {
+        bar = bar.child(
+            ui::kbd(["enter"])
+                .key("send")
+                .role("omp.composer.send")
+                .title("Send  ⏎")
+                .on_click(Msg::Submit),
         );
     }
-    bar.child(
-        ui::text(if app.streaming { "Stop" } else { "Send" })
-            .tone(if app.streaming {
-                Tone::Error
-            } else {
-                Tone::Accent
-            })
-            .prop("composerPart", "extras"),
-    )
-    .into()
-}
-
-fn context_tone(percent: f64) -> Tone {
-    match percent {
-        p if p >= 90.0 => Tone::Error,
-        p if p >= 75.0 => Tone::Warning,
-        _ => Tone::Muted,
-    }
+    bar.into()
 }
 
 fn compact_count(value: u64) -> String {
@@ -282,6 +334,23 @@ fn compact_count(value: u64) -> String {
     }
 }
 
+fn command_icon(name: &str) -> &'static str {
+    match name {
+        "model" | "models" | "scoped-models" => "model",
+        "memory" | "context" => "brain",
+        "new" | "clear" | "quit" => "x",
+        "help" => "help",
+        "compact" => "shrink",
+        "session" | "sessions" | "export" => "document",
+        "agents" | "tasks" | "workflows" => "users",
+        "skills" | "extensions" | "templates" | "packages" => "puzzle",
+        "mcp" => "server",
+        "usage" | "cost" | "budget" => "gauge",
+        "login" | "logout" | "accounts" => "user",
+        _ => "sparkle",
+    }
+}
+
 fn completion_overlay(app: &App) -> Option<Node<Msg>> {
     let completion = app.completion.as_ref()?;
     let items: Vec<Node<Msg>> = completion
@@ -289,20 +358,22 @@ fn completion_overlay(app: &App) -> Option<Node<Msg>> {
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            let mut node = ui::item(item.label.clone())
+            let icon = match item.kind {
+                CompletionKind::File => "file",
+                CompletionKind::Command => command_icon(&item.value),
+            };
+            ui::item(item.label.clone())
                 .key(format!("item-{index}"))
-                .detail(item.detail.clone());
-            if item.kind == CompletionKind::File {
-                node = node.icon(ui::Icon::File);
-            }
-            node.into()
+                .detail(item.detail.clone())
+                .icon(icon)
+                .into()
         })
         .collect();
     let selected = format!("layer.complete.select.list.item-{}", completion.selected);
     let list = ui::list()
         .key("list")
-        .max_lines(10u32)
-        .empty("No matches")
+        .max_lines(8u32)
+        .empty("No items")
         .selected(selected)
         .filter(completion.prefix.clone())
         .on_select(|item| Msg::SelectItem(item.to_string()))

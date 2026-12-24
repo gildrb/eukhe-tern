@@ -22,14 +22,14 @@ pub fn initial_commands(rpc: &mut Rpc) -> Result<(), String> {
     Ok(())
 }
 
-fn send(app: &mut App, command: &str, payload: Map<String, Value>) {
-    if let Err(error) = app.rpc.send(command, payload) {
+fn send(rpc: &mut Rpc, app: &mut App, command: &str, payload: Map<String, Value>) {
+    if let Err(error) = rpc.send(command, payload) {
         app.set_note(error);
     }
 }
 
-fn send_simple(app: &mut App, command: &str) {
-    if let Err(error) = app.rpc.send_simple(command) {
+fn send_simple(rpc: &mut Rpc, app: &mut App, command: &str) {
+    if let Err(error) = rpc.send_simple(command) {
         app.set_note(error);
     }
 }
@@ -293,9 +293,9 @@ fn tool_result_text(result: &Value) -> String {
         .unwrap_or_default()
 }
 
-pub fn handle_key(app: &mut App, key: &Key) {
+pub fn handle_key(rpc: &mut Rpc, app: &mut App, key: &Key) {
     if app.overlay.is_some() {
-        handle_overlay_key(app, key);
+        handle_overlay_key(rpc, app, key);
         return;
     }
     if app.completion.is_some() {
@@ -345,7 +345,7 @@ pub fn handle_key(app: &mut App, key: &Key) {
     match key.name.as_str() {
         "enter" if key.shift || key.alt => app.draft.insert("\n"),
         "enter" => {
-            submit(app);
+            submit(rpc, app);
             return;
         }
         "backspace" => app.draft.backspace(),
@@ -364,7 +364,7 @@ pub fn handle_key(app: &mut App, key: &Key) {
         }
         "escape" => app.draft.clear(),
         "tab" => {}
-        _ if key.ctrl => handle_ctrl(app, &key.name),
+        _ if key.ctrl => handle_ctrl(rpc, app, &key.name),
         _ => return,
     }
     refresh_completion(app);
@@ -434,11 +434,11 @@ fn item_index(item_id: &str) -> Option<usize> {
         .and_then(|(_, index)| index.parse().ok())
 }
 
-fn handle_ctrl(app: &mut App, name: &str) {
+fn handle_ctrl(rpc: &mut Rpc, app: &mut App, name: &str) {
     match name {
         "c" => {
             if app.streaming {
-                send_simple(app, "abort");
+                send_simple(rpc, app, "abort");
                 app.set_note("aborting".to_string());
             } else {
                 app.quit = true;
@@ -453,7 +453,7 @@ fn handle_ctrl(app: &mut App, name: &str) {
     }
 }
 
-fn handle_overlay_key(app: &mut App, key: &Key) {
+fn handle_overlay_key(rpc: &mut Rpc, app: &mut App, key: &Key) {
     if key.name == "escape" || (key.ctrl && key.name == "c") {
         app.overlay = None;
         app.dirty = true;
@@ -467,7 +467,7 @@ fn handle_overlay_key(app: &mut App, key: &Key) {
         "down" => *selected = (*selected + 1).min(models.len().saturating_sub(1)),
         "enter" => {
             let index = *selected;
-            pick_model(app, index);
+            pick_model(rpc, app, index);
             return;
         }
         _ => return,
@@ -475,12 +475,28 @@ fn handle_overlay_key(app: &mut App, key: &Key) {
     app.dirty = true;
 }
 
-pub fn handle_msg(app: &mut App, msg: Msg) {
+pub fn handle_msg(rpc: &mut Rpc, app: &mut App, msg: Msg) {
     match msg {
         Msg::Focus => {}
+        Msg::Submit => submit(rpc, app),
+        Msg::Stop => stop_turn(rpc, app),
+        Msg::OpenModel => open_models(rpc, app),
         Msg::SelectItem(item) => select_item(app, &item),
-        Msg::ActivateItem(item) => activate_item(app, &item),
+        Msg::ActivateItem(item) => activate_item(rpc, app, &item),
     }
+}
+
+fn stop_turn(rpc: &mut Rpc, app: &mut App) {
+    send(rpc, app, "abort", Map::new());
+    app.note = Some("stopping".to_string());
+    app.dirty = true;
+}
+
+fn open_models(rpc: &mut Rpc, app: &mut App) {
+    app.completion = None;
+    send(rpc, app, "get_available_models", Map::new());
+    app.note = Some("loading models".to_string());
+    app.dirty = true;
 }
 
 fn select_item(app: &mut App, item: &str) {
@@ -500,12 +516,12 @@ fn select_item(app: &mut App, item: &str) {
     }
 }
 
-fn activate_item(app: &mut App, item: &str) {
+fn activate_item(rpc: &mut Rpc, app: &mut App, item: &str) {
     let Some(index) = item_index(item) else {
         return;
     };
     if matches!(app.overlay, Some(Overlay::Model { .. })) {
-        pick_model(app, index);
+        pick_model(rpc, app, index);
         return;
     }
     if app.completion.is_some() {
@@ -516,11 +532,12 @@ fn activate_item(app: &mut App, item: &str) {
     }
 }
 
-fn pick_model(app: &mut App, index: usize) {
+fn pick_model(rpc: &mut Rpc, app: &mut App, index: usize) {
     let Some(choice) = app.models.get(index).cloned() else {
         return;
     };
     send(
+        rpc,
         app,
         "set_model",
         string_fields(&[("provider", &choice.provider), ("modelId", &choice.id)]),
@@ -532,15 +549,12 @@ fn pick_model(app: &mut App, index: usize) {
     app.dirty = true;
 }
 
-fn submit(app: &mut App) {
-    if app.draft.text().trim().is_empty() {
-        return;
-    }
-    let text = app.draft.take();
-    submit_text(app, text);
+fn submit(rpc: &mut Rpc, app: &mut App) {
+    let text = app.draft.text().to_string();
+    submit_text(rpc, app, text);
 }
 
-pub fn submit_text(app: &mut App, text: String) {
+pub fn submit_text(rpc: &mut Rpc, app: &mut App, text: String) {
     if text.trim().is_empty() {
         return;
     }
@@ -550,12 +564,12 @@ pub fn submit_text(app: &mut App, text: String) {
     app.history_pos = 0;
     app.dirty = true;
     match text.strip_prefix('/') {
-        Some(command) => handle_slash(app, command),
-        None => send_prompt(app, &text),
+        Some(command) => handle_slash(rpc, app, command),
+        None => send_prompt(rpc, app, &text),
     }
 }
 
-fn handle_slash(app: &mut App, command: &str) {
+fn handle_slash(rpc: &mut Rpc, app: &mut App, command: &str) {
     let name = command.split_whitespace().next().unwrap_or("");
     match name {
         "model" => {
@@ -564,7 +578,7 @@ fn handle_slash(app: &mut App, command: &str) {
                 selected: 0,
             });
             app.completion = None;
-            send_simple(app, "get_available_models");
+            send_simple(rpc, app, "get_available_models");
             app.dirty = true;
         }
         "context" => {
@@ -581,14 +595,14 @@ fn handle_slash(app: &mut App, command: &str) {
             app.entries.clear();
             app.dirty = true;
         }
-        "new" => send_simple(app, "new_session"),
-        "compact" => send_simple(app, "compact"),
+        "new" => send_simple(rpc, app, "new_session"),
+        "compact" => send_simple(rpc, app, "compact"),
         "quit" | "exit" => app.quit = true,
-        _ => send_prompt(app, &format!("/{command}")),
+        _ => send_prompt(rpc, app, &format!("/{command}")),
     }
 }
 
-fn send_prompt(app: &mut App, text: &str) {
+fn send_prompt(rpc: &mut Rpc, app: &mut App, text: &str) {
     let mut payload = string_fields(&[("message", text.trim())]);
     if app.streaming {
         payload.insert(
@@ -596,7 +610,7 @@ fn send_prompt(app: &mut App, text: &str) {
             Value::String("steer".to_string()),
         );
     }
-    send(app, "prompt", payload);
+    send(rpc, app, "prompt", payload);
 }
 
 fn navigate_history(app: &mut App, previous: bool) {
