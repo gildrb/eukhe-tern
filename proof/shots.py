@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Screenshot and structural harness for eukhe-tern under headless Tern.
 
 Launches `tern serve --control <sock> --out <out-dir>`, runs eukhe-tern over
@@ -198,7 +197,6 @@ def expand_last_work_line(endpoint: Path) -> None:
             sum("sf-tool" in node.get("class", "").split() for node in nodes) > tools_before
         ),
     )
-    # Let Tern's body transition finish; an early shot paints overlapping text.
     time.sleep(0.7)
 
 
@@ -238,7 +236,6 @@ def check_scene(
 
 
 def run_scenes(endpoint: Path, out_dir: Path) -> None:
-    # Empty welcome.
     wait_for(
         endpoint,
         "welcome",
@@ -257,7 +254,6 @@ def run_scenes(endpoint: Path, out_dir: Path) -> None:
         roles=("textbox",),
     )
 
-    # Thinking, reply, completed bash card and follow-up reply.
     prompt(endpoint, "hello")
     wait_reply(endpoint, "Done.")
     time.sleep(0.2)
@@ -287,7 +283,6 @@ def run_scenes(endpoint: Path, out_dir: Path) -> None:
         roles=("button", "textbox"),
     )
 
-    # Non-zero bash exits: two error turns, second card expanded.
     prompt(endpoint, "fail first")
     wait_reply(endpoint, "Recovered after exit 7.")
     prompt(endpoint, "fail second")
@@ -316,7 +311,6 @@ def run_scenes(endpoint: Path, out_dir: Path) -> None:
         roles=("button", "textbox"),
     )
 
-    # Read card.
     prompt(endpoint, "read")
     wait_reply(endpoint, "Read done.")
     expand_last_work_line(endpoint)
@@ -335,7 +329,6 @@ def run_scenes(endpoint: Path, out_dir: Path) -> None:
         roles=("textbox",),
     )
 
-    # Search (grep) card.
     prompt(endpoint, "search")
     wait_reply(endpoint, "Search done.")
     expand_last_work_line(endpoint)
@@ -354,7 +347,6 @@ def run_scenes(endpoint: Path, out_dir: Path) -> None:
         roles=("textbox",),
     )
 
-    # Edit card (invalid hashline input: shows the error card without editing).
     prompt(endpoint, "edit")
     wait_reply(endpoint, "Edit attempted.")
     expand_last_work_line(endpoint)
@@ -375,7 +367,6 @@ def run_scenes(endpoint: Path, out_dir: Path) -> None:
 
     print("skip: todo card (eukhe faux backend reports 'Tool todo is not available')")
 
-    # Slash completion overlay.
     focus_editor(endpoint)
     ctl(endpoint, "type", '"/mo"')
     wait_for(

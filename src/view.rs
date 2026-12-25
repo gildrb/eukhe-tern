@@ -15,8 +15,6 @@ use crate::protocol::ToolDetails;
 
 pub const EDITOR_ID: &str = "dock.composer.editor.line.input";
 
-/// Renders with whatever the terminal has not stated yet: the assumed v1
-/// layout (inline working row, centered cards) and the live clock.
 pub fn build_view(app: &App) -> View<Msg> {
     build_view_at(
         app,
@@ -26,16 +24,6 @@ pub fn build_view(app: &App) -> View<Msg> {
     )
 }
 
-/// The full render. The terminal's word — `features`, folded once into a
-/// [`FeatureSet`] by the session layer — and the session's `phase` decide
-/// the dock, overlays and editor props once, through
-/// [`mobile::layout_policy`] and [`mobile::editor_props`]; `now_ms` is the
-/// single clock reading the running tool ages are measured against.
-///
-/// The policy fields this app has no node for are decided anyway: there is
-/// no `picker` to take `tap:"select"` (the completion popup is a `list`),
-/// and the send keycap is already a titled, tappable button, which is what
-/// `kbd_as_button` asks for on a phone.
 pub fn build_view_at(
     app: &App,
     features: &FeatureSet,
@@ -61,8 +49,6 @@ pub fn build_view_at(
     view
 }
 
-/// The wall clock, once per render; zero only when the system clock is
-/// before the epoch, in which case ages clamp to zero.
 fn now_ms() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
@@ -71,8 +57,6 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// The pre-message screen: one centered line of prose, balanced over its
-/// lines; the composer below is the only control.
 fn welcome() -> Node<Msg> {
     ui::col()
         .key("welcome")
@@ -87,14 +71,6 @@ fn welcome() -> Node<Msg> {
         .into()
 }
 
-/// The transcript's blocks, in order, as `main`'s children.
-///
-/// A turn is a prompt block, thought-only replies, the tool cards beside
-/// them and the answer reply. Thoughts live in their own reply so Tern's
-/// fold engine reads them as a "thought" step; tools are siblings of the
-/// reply in `main` (a tool inside a reply column never folds), and the
-/// tools a message announced sit before its answer so a thinking + text +
-/// call turn folds into one run head rather than two.
 fn transcript_nodes(app: &App, now_ms: u64) -> Vec<Node<Msg>> {
     let entries = &app.entries;
     let mut nodes = Vec::new();
@@ -158,8 +134,6 @@ fn user_node(index: usize, text: &str) -> Node<Msg> {
         .into()
 }
 
-/// A reply holding only thoughts: Tern's fold engine reads it as a thought
-/// step of its own, carrying the reply's `at` and each thought's `took`.
 fn thought_reply_node(
     index: usize,
     blocks: &[Block],
@@ -187,8 +161,6 @@ fn thought_reply_node(
         .enumerate()
         .map(|(i, text)| {
             let live = streaming && i + 1 == thoughts.len();
-            // The chain sums its sections' `took`; put the message's whole
-            // duration on the first so the sum is not multiplied.
             let took = if live {
                 None
             } else if i == 0 {
@@ -213,9 +185,6 @@ fn thought_reply_node(
     Some(node.into())
 }
 
-/// The answer reply: its text blocks as Markdown, plus a failed request's
-/// card. An empty reply (a tool-only message) renders nothing so the fold
-/// carries the tools into one run.
 fn reply_node(
     index: usize,
     blocks: &[Block],
@@ -245,8 +214,6 @@ fn reply_node(
         })
         .collect();
     if let Some(error) = error {
-        // A failed request is its own card; an abort stays a property of
-        // the assistant column (`interrupted`).
         children.push(
             ui::card()
                 .role("omp.error")
@@ -268,8 +235,6 @@ fn reply_node(
     Some(node.into())
 }
 
-/// The thinking disclosure: a live run spins and clocks; a settled one
-/// folds behind a plain label. `took` feeds Tern's work-fold timing.
 fn thinking_section(
     text: &str,
     live: bool,
@@ -315,8 +280,6 @@ fn thinking_section(
     node.into()
 }
 
-/// The card status for a call's settled phase (tool-cards §2), derived once
-/// from `ToolPhase` rather than re-guessed from loose flags.
 fn card_status(phase: ToolPhase) -> Status {
     match phase {
         ToolPhase::Pending => Status::Pending,
@@ -327,9 +290,6 @@ fn card_status(phase: ToolPhase) -> Status {
     }
 }
 
-/// How a collapsed tool body clamps. Tern spells `none` and `children` as
-/// bare strings, so the typed builder cannot carry them; the enum keeps all
-/// four spellings in one place and the tool node maps it once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BodyPreview {
     Lines(u32),
@@ -337,12 +297,6 @@ enum BodyPreview {
     Children,
 }
 
-/// The head facts of one tool card: title, target and its kind, meta
-/// lines, badges, note, exit code, frame, body clamp, and a shell run's
-/// command. Derived once per render from the name, the raw args and the
-/// details decoded at the frame boundary — the single place the presenter
-/// families differ; the body reads the command from here instead of
-/// unearthing it a second time.
 struct ToolHeadView {
     title: String,
     target: Option<String>,
@@ -375,7 +329,6 @@ impl Default for ToolHeadView {
     }
 }
 
-/// The model's intent line (`i` arg) or the command the run executes.
 fn call_intent(args: &Value) -> Option<String> {
     arg_string(args, &["i"])
         .map(|intent| intent.trim().to_string())
@@ -507,16 +460,12 @@ fn list_head(title: &str, tool: &Tool, kind: TargetKind, what: &str) -> ToolHead
     head
 }
 
-/// The call's primary argument string: the first of `keys` present as a
-/// plain string.
 fn arg_string(args: &Value, keys: &[&str]) -> Option<String> {
     keys.iter()
         .find_map(|key| args.get(*key).and_then(Value::as_str))
         .map(str::to_string)
 }
 
-/// A one-line args summary for heads that show the whole call: the primary
-/// argument if there is one, else the compact JSON, clamped to a head.
 fn args_summary(args: &Value) -> String {
     let direct = arg_string(
         args,
@@ -538,8 +487,6 @@ fn tool_node(tool: &Tool, collapsed: bool, now_ms: u64) -> Node<Msg> {
     let phase = tool.tool_status();
     let head = tool_head(tool);
     let body = tool_body(tool, &head, now_ms);
-    // A call sealed without a final result is cancelled, whatever the
-    // family's own note says.
     let note = head
         .note
         .or_else(|| (phase == ToolPhase::Cancelled).then(|| "cancelled".to_string()));
@@ -555,8 +502,6 @@ fn tool_node(tool: &Tool, collapsed: bool, now_ms: u64) -> Node<Msg> {
             ToolFrame::Card
         })
         .collapsible(!body.is_empty())
-        // The user's toggle wins; otherwise a live call streams its body
-        // open and everything settled folds.
         .collapsed(collapsed);
     if let Some(target) = head.target {
         node = node.target(target);
@@ -583,8 +528,6 @@ fn tool_node(tool: &Tool, collapsed: bool, now_ms: u64) -> Node<Msg> {
     if let Some(exit) = head.exit {
         node = node.exit(exit);
     }
-    // The program's clock for Tern's fold engine: a run's duration is the
-    // last step's `at` plus its `took`, or the answer's `at` past it.
     if let Some(start) = tool.started_at_ms {
         node = node.prop("at", start);
     }
@@ -611,9 +554,6 @@ fn tool_node(tool: &Tool, collapsed: bool, now_ms: u64) -> Node<Msg> {
     node.into()
 }
 
-/// The body nodes of one tool card, by presenter family (tool-cards §3).
-/// Unknown shapes fall back to the default presenter's `ansi` body, never
-/// to nothing.
 fn tool_body(tool: &Tool, head: &ToolHeadView, now_ms: u64) -> Vec<Node<Msg>> {
     match tool.name.as_str() {
         "bash" | "exec" => bash_body(tool, head, now_ms),
@@ -676,8 +616,6 @@ fn ansi_body(tool: &Tool) -> Vec<Node<Msg>> {
     }
 }
 
-/// Eukhe's read output already carries its hashline header and `N:` line
-/// prefixes; Tern's `numbers` would add a second column over them.
 fn is_pre_numbered(content: &str) -> bool {
     content
         .lines()
@@ -687,7 +625,6 @@ fn is_pre_numbered(content: &str) -> bool {
         .is_some_and(|(number, _)| !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit()))
 }
 
-/// A listed path as spans: the directory muted, the file name strong.
 fn path_spans(path: &str) -> Vec<Span> {
     match path.rfind('/') {
         Some(cut) => vec![
@@ -698,9 +635,6 @@ fn path_spans(path: &str) -> Vec<Span> {
     }
 }
 
-/// omp's search result list (`omp.tool.files`): one `omp.tool.file` row
-/// per line with a folder or file icon and the path split into its muted
-/// directory and strong name.
 fn file_list(tool: &Tool) -> Vec<Node<Msg>> {
     let lines: Vec<&str> = tool
         .output
@@ -730,12 +664,6 @@ fn file_list(tool: &Tool) -> Vec<Node<Msg>> {
     vec![list.into()]
 }
 
-/// omp's bash run box (`RunBox`/`RunInput`/`RunOutput`/`RunFoot` in
-/// `ui/tools/run.tsx`): one `col role=omp.run` holding the command as
-/// `code` (`omp.tool.bash.command`, key `input`, 6-line preview), the
-/// output as `ansi` (`omp.tool.bash.output`, key `output`, following its
-/// 10-line tail), and the foot row (`omp.run.foot`: state word, short
-/// elapsed time, muted facts).
 fn bash_body(tool: &Tool, head: &ToolHeadView, now_ms: u64) -> Vec<Node<Msg>> {
     let mut boxed: Vec<Node<Msg>> = Vec::new();
     if let Some(command) = head
@@ -836,8 +764,6 @@ fn bash_body(tool: &Tool, head: &ToolHeadView, now_ms: u64) -> Vec<Node<Msg>> {
     vec![run_box.children(boxed).into()]
 }
 
-/// One subagent row per call: the aggregate call stands in for the agents
-/// it spawned, which is all the RPC surface reports.
 fn agent_node(tool: &Tool) -> Node<Msg> {
     let status = match tool.tool_status() {
         ToolPhase::Pending => AgentStatus::Pending,
@@ -860,10 +786,6 @@ fn agent_node(tool: &Tool) -> Node<Msg> {
         .into()
 }
 
-/// The todo presenter: a full-mode checklist over the call's JSON items —
-/// a list of strings, or of `{content|text, status}` records. Anything
-/// else falls back to the default `ansi` body rather than an invented
-/// checklist.
 fn todo_body(tool: &Tool) -> Vec<Node<Msg>> {
     let items = todo_items(&tool.output).unwrap_or_default();
     if items.is_empty() {
@@ -922,13 +844,10 @@ fn todo_status(status: &str) -> Option<ItemStatus> {
         "in_progress" | "active" => Some(ItemStatus::Active),
         "blocked" => Some(ItemStatus::Blocked),
         "dropped" => Some(ItemStatus::Dropped),
-        // `pending` is the unset default.
         _ => None,
     }
 }
 
-/// The MCP presenter: the details JSON, or the output parsed as JSON, as a
-/// native tree; non-JSON output falls back to `ansi`.
 fn json_body(tool: &Tool) -> Vec<Node<Msg>> {
     let value = match &tool.details {
         ToolDetails::Other(value) if !value.is_null() => Some(value.clone()),
@@ -958,8 +877,6 @@ fn dock_nodes(
 ) -> Vec<Node<Msg>> {
     let mut rows: Vec<Node<Msg>> = Vec::new();
     if app.streaming {
-        // Only a terminal that lists `tray` draws the tray col and drives
-        // it; anything else describes running work with the plain row.
         let working = working_row(app, now_ms);
         rows.push(match layout.composer {
             ComposerLayout::Tray => ui::col()
@@ -1037,9 +954,6 @@ fn composer_column(app: &App, phase: mobile::Phase) -> Node<Msg> {
         column = column.child(context_meter(app));
     }
     column = column.child(chips_row(app));
-    // The focused editor's own props, decided once from the phase and the
-    // draft: `typeahead` while the session starts, `sendable` once there
-    // is something to send.
     let props = mobile::editor_props(phase, app.draft.text().chars().count());
     column = column.child(
         ui::row()
@@ -1065,9 +979,6 @@ fn composer_column(app: &App, phase: mobile::Phase) -> Node<Msg> {
     column.child(composer_bar(app)).into()
 }
 
-/// The attachment band: one card per chip, hidden while empty. An image
-/// chip is recognized by its `image` child (bytes still in flight show a
-/// progress bar instead); a text chip carries `kind:"paste"`.
 fn chips_row(app: &App) -> Node<Msg> {
     let mut row = ui::row()
         .key("chips")
@@ -1119,7 +1030,6 @@ fn chip_card(index: usize, attachment: &Attachment) -> Node<Msg> {
     card.into()
 }
 
-/// A paste chip's caption: its first line and its length.
 fn chip_caption(text: &str) -> String {
     let chars = text.chars().count();
     match text.lines().next().filter(|line| !line.is_empty()) {
@@ -1261,7 +1171,6 @@ fn compact_count(value: u64) -> String {
     }
 }
 
-/// One per-million price leg as omp's picker writes it: `3`, `0.25`, `12.5`.
 fn format_cost_leg(value: f64) -> String {
     if value > 0.0 && value < 0.01 {
         return format!("{value}");
@@ -1278,7 +1187,6 @@ fn format_cost_leg(value: f64) -> String {
         .to_string()
 }
 
-/// `$3·15` for the picker's `$/M` column; `free` without rates.
 fn picker_price(model: &ModelChoice) -> String {
     if model.is_free() {
         "free".to_string()

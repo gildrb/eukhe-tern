@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Live structural proof for eukhe-tern against a headless Tern server.
 
 Runs the real frontend over the faux Eukhe RPC backend, drives it through a
@@ -113,8 +112,6 @@ def main() -> int:
             ctl(endpoint, "type", '"hello"')
             ctl(endpoint, "key", "Enter")
             ctl(endpoint, "expect", '"Hello from Eukhe"')
-            # The turn settles into a folded work run; the reply streams
-            # first, so wait for the run's head before reading the tree.
             wait_for_text(endpoint, "Worked", time.time() + 30)
             ctl(endpoint, "type", '"/mo"')
             ctl(endpoint, "wait", "500")
@@ -123,8 +120,6 @@ def main() -> int:
 
             for needle in ("hello", "Bash", "Worked"):
                 assert needle in text, f"transcript is missing {needle!r}: {text}"
-            # Tern's fold engine draws the work a turn did as a run: its
-            # head, a line per step and the reply above it.
             for family in (
                 "sf-md",
                 "sf-work-head",

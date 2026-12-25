@@ -17,7 +17,6 @@ impl Block {
             ContentBlock::Text { text } => Some(Block::Text(text.clone())),
             ContentBlock::Thinking { thinking } => Some(Block::Thinking(thinking.clone())),
             ContentBlock::Reasoning { text } => Some(Block::Thinking(text.clone())),
-            // A tool call is its own entry, not part of the reply's text.
             ContentBlock::ToolCall { .. } => None,
             ContentBlock::Image { .. } => None,
             ContentBlock::Other => None,
@@ -54,9 +53,6 @@ pub fn blocks_of(message: &AgentMessage) -> Vec<Block> {
         .collect()
 }
 
-/// The tool calls an assistant message carries, as pending tools keyed by
-/// their call id. Eukhe reports a call inside the message that made it; the
-/// execution events then settle that same id.
 pub fn pending_tools(message: &AgentMessage) -> Vec<Tool> {
     message
         .blocks()
@@ -102,9 +98,6 @@ pub struct Tool {
     pub partial: bool,
 }
 
-/// Tool-call lifecycle as presented on a tool card (tool-cards §2).
-/// Derived once by [`Tool::tool_status`] instead of re-derived at each
-/// render site from loose flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolPhase {
     Pending,
@@ -130,10 +123,6 @@ impl Tool {
         }
     }
 
-    /// The settled presentation phase of this call: `Pending` before any
-    /// execution start, `Running` while started and unsettled, `Done` or
-    /// `Errored` from the final result, and `Cancelled` when the call was
-    /// sealed without a final result (abort or partial seal).
     pub fn tool_status(&self) -> ToolPhase {
         match self.status {
             ToolStatus::Done => ToolPhase::Done,
@@ -210,11 +199,9 @@ pub struct ModelChoice {
     pub max_tokens: u64,
     pub reasoning: bool,
     pub vision: bool,
-    /// The levels this model offers, in ladder order.
     pub thinking_levels: Vec<String>,
 }
 
-/// The thinking ladder, low to high, shared by the wire names and the picker.
 pub const THINKING_LADDER: [&str; 7] = [
     "off", "minimal", "low", "medium", "high", "xhigh", "max",
 ];
@@ -224,7 +211,6 @@ impl ModelChoice {
         format!("{}/{}", self.provider, self.id)
     }
 
-    /// No token price: both legs are free.
     pub fn is_free(&self) -> bool {
         self.cost.input <= 0.0 && self.cost.output <= 0.0
     }
@@ -257,11 +243,6 @@ impl From<&ModelInfo> for ModelChoice {
     }
 }
 
-/// The levels a model offers, following Eukhe's ladder rule: an explicit
-/// map entry decides the level (`null` removes it, a string offers it); a
-/// level the map does not name falls back to the default ladder for a
-/// reasoning model (`off`, `minimal`, `low`, `medium`, `high`) or `off`
-/// for a plain one.
 fn offered_thinking_levels(
     map: &BTreeMap<String, Option<String>>,
     reasoning: bool,
@@ -287,8 +268,6 @@ fn offered_thinking_levels(
     levels
 }
 
-/// The open model picker: scope, search text, selection and the thinking
-/// level the slider moved to before the model was picked.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelPickerState {
     pub scope: String,
@@ -331,7 +310,6 @@ impl ModelPickerState {
     }
 }
 
-/// Display label of a provider id.
 pub fn provider_label(provider: &str) -> String {
     match provider {
         "openrouter" => "OpenRouter".to_string(),
@@ -356,7 +334,6 @@ pub fn provider_label(provider: &str) -> String {
     }
 }
 
-/// The rung of `level` on the thinking ladder, or 0 for an unknown name.
 fn ladder_rung(level: &str) -> usize {
     THINKING_LADDER
         .iter()
@@ -364,9 +341,6 @@ fn ladder_rung(level: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// `level` clamped to an offered ladder: the requested rung when offered,
-/// else the next higher offered rung, else the next lower one; `off` when
-/// the model offers none.
 pub fn clamped_level(levels: &[String], level: &str) -> Option<String> {
     if levels.is_empty() {
         return Some("off".to_string());
@@ -388,7 +362,6 @@ pub fn clamped_level(levels: &[String], level: &str) -> Option<String> {
         .cloned()
 }
 
-/// Short label of a thinking level on the picker slider.
 pub fn thinking_label(level: &str) -> &str {
     match level {
         "off" => "Off",
@@ -410,10 +383,6 @@ pub enum Overlay {
     Help,
 }
 
-/// A pending user attachment shown with the draft. Images carry their raw
-/// base64 payload plus whatever dimensions/progress the host knows, and
-/// the blob id the session registered the bytes under — `None` while the
-/// bytes are still in flight, which is the chip's progress state.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Attachment {
     Image {
@@ -440,8 +409,6 @@ pub struct App {
     pub thinking: String,
     pub streaming: bool,
     pub session_id: String,
-    /// The durable session storage path Eukhe reports, used to reopen the
-    /// session in another directory after Tern's `session.move`.
     pub session_file: Option<String>,
     pub session_name: Option<String>,
     pub context_tokens: u64,
@@ -460,13 +427,8 @@ pub struct App {
     pub rate: Option<f64>,
     pub rate_samples: std::collections::VecDeque<(u64, u64)>,
     pub turn_started_at_ms: Option<u64>,
-    /// When the session stats last landed, for the usage panel's age.
     pub stats_updated_at_ms: Option<u64>,
-    /// Set when a turn or compaction finished, so the loop refreshes the
-    /// stats once the batch is folded.
     pub needs_stats_refresh: bool,
-    /// A notice held until the freshly started backend answers with its
-    /// message history, so the reset `get_messages` does not erase it.
     pub pending_notice: Option<String>,
     pub cwd: String,
     pub note: Option<String>,
@@ -479,9 +441,6 @@ pub struct App {
     pub quit: bool,
     pub dirty: bool,
     pub queued: u64,
-    /// Tool cards the user has explicitly folded (`true`) or opened
-    /// (`false`), keyed by the card's tool id. Absent means the card
-    /// follows its phase: open while running, folded once settled.
     pub tool_collapsed: BTreeMap<String, bool>,
 }
 
@@ -552,9 +511,6 @@ impl App {
             .find(|model| model.selector() == selector)
     }
 
-    /// The models the open picker shows, in display order: the current
-    /// model leads the unfiltered catalog, as in the reference picker's
-    /// Recent group.
     pub fn visible_models(&self) -> Vec<usize> {
         let Some(Overlay::Model(picker)) = self.overlay.as_ref() else {
             return Vec::new();
@@ -580,8 +536,6 @@ impl App {
         visible
     }
 
-    /// Moves the picker selection `delta` visible rows, clamping at both
-    /// ends.
     pub fn move_picker_selection(&mut self, delta: isize) {
         let visible = self.visible_models();
         if visible.is_empty() {
@@ -607,8 +561,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Makes sure the picker selects a visible model after the scope or
-    /// query changed.
     pub fn settle_picker_selection(&mut self) {
         let visible = self.visible_models();
         let Some(Overlay::Model(picker)) = self.overlay.as_mut() else {
@@ -626,7 +578,6 @@ impl App {
         }
     }
 
-    /// The provider scopes of the open picker, sorted by label, with counts.
     pub fn provider_scopes(&self) -> Vec<(String, String, usize)> {
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         for model in &self.models {
@@ -640,9 +591,6 @@ impl App {
         scopes
     }
 
-    /// The thinking level the picker shows for its selected model: the
-    /// slider's pending step, else the session's level clamped to the
-    /// model's offered ladder.
     pub fn picker_level(&self) -> Option<String> {
         let Some(Overlay::Model(picker)) = self.overlay.as_ref() else {
             return None;
@@ -659,7 +607,6 @@ impl App {
         clamped_level(&selected.thinking_levels, &self.thinking)
     }
 
-    /// Steps the picker's thinking slider `delta` supported levels.
     pub fn step_picker_level(&mut self, delta: isize) {
         let Some(current_level) = self.picker_level() else {
             return;
@@ -690,8 +637,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Records an output-token count from the streaming message and
-    /// computes the generation rate over the last few seconds.
     pub fn record_output_rate(&mut self, now_ms: u64, tokens: u64) {
         if self
             .rate_samples
@@ -725,9 +670,6 @@ impl App {
         self.rate_samples.clear();
     }
 
-    /// Prepares the view for a backend restarted in `cwd`. `fresh` means
-    /// the session could not be reopened there, so every session-scoped
-    /// field resets; otherwise only the workspace and notice move.
     pub fn apply_move(&mut self, cwd: String, fresh: bool) {
         if fresh {
             self.entries.clear();
@@ -765,9 +707,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Whether `tool`'s card is folded right now: the user's explicit
-    /// choice when they made one, else open while the call runs and folded
-    /// once it settles.
     pub fn tool_collapsed(&self, tool: &Tool) -> bool {
         self.tool_collapsed
             .get(&tool.id)
@@ -775,8 +714,6 @@ impl App {
             .unwrap_or(tool.tool_status() != ToolPhase::Running)
     }
 
-    /// Records the user's fold choice for the tool card `id` and marks the
-    /// view dirty so the next render carries it.
     pub fn set_tool_collapsed(&mut self, id: &str, collapsed: bool) {
         if id.is_empty() || self.tool_collapsed.get(id) == Some(&collapsed) {
             return;
@@ -862,10 +799,6 @@ impl App {
         self.dirty = true;
     }
 
-    /// Creates the tool entry for `tool` when its call id is not known yet,
-    /// and leaves the existing one alone otherwise. The call id is the fact
-    /// that identifies a tool: the assistant message that asked for it and
-    /// the execution events that settle it share it.
     pub fn ensure_tool(&mut self, tool: Tool) {
         let known = self
             .entries
@@ -877,8 +810,6 @@ impl App {
         }
     }
 
-    /// omp-style vision markers for the image attachments, e.g.
-    /// `[Image #1, 1024x768] [Image #2]`, empty when there are none.
     pub fn vision_markers(&self) -> String {
         let mut parts = Vec::new();
         for (index, attachment) in self.attachments.iter().enumerate() {

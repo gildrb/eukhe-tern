@@ -1,20 +1,8 @@
-//! OSC 5522 enhanced paste: the three-packet paste event, the read request,
-//! mime priority, image dimension probes and paste-collapse thresholds.
-//!
-//! Tern delivers each paste as `Input::Clipboard(Vec<u8>)` holding the raw
-//! OSC 5522 body: the bytes after `5522;`, before the terminator. Every field
-//! value on that wire is base64; this module is the single place that decodes
-//! on the way in and encodes on the way out ([`b64_decode`]/[`b64_encode`]),
-//! so the rest of the app only ever sees plain bytes and text.
 
-/// Lines above which a pasted text collapses into a chip instead of being
-/// typed into the field.
 pub const PASTE_MAX_LINES: usize = 10;
 
-/// Characters above which a pasted text collapses into a chip.
 pub const PASTE_MAX_CHARS: usize = 1000;
 
-/// omp's paste-read order: images first, richest text last.
 pub const MIME_PRIORITY: &[&str] = &[
     "image/png",
     "image/jpeg",
@@ -24,18 +12,14 @@ pub const MIME_PRIORITY: &[&str] = &[
     "text/plain",
 ];
 
-/// `CSI ? 5522 h`: turn enhanced paste on while the composer is focused.
 pub fn enable() -> String {
     "\x1b[?5522h".to_string()
 }
 
-/// `CSI ? 5522 l`: turn enhanced paste off.
 pub fn disable() -> String {
     "\x1b[?5522l".to_string()
 }
 
-/// Everything that can go wrong handling a paste packet. `NotPaste` marks a
-/// well-formed OSC 5522 body that is not a read event (e.g. `type=write`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PasteError {
     NotPaste,
@@ -43,24 +27,17 @@ pub enum PasteError {
     Base64,
 }
 
-/// One step of the paste state machine, reported by [`PasteController::feed`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Transition {
-    /// The packet does not apply in the current state.
     Ignored,
-    /// The clipboard listing finished: what it offers and the one-time
-    /// password a read request must carry.
     Offered {
         password: Vec<u8>,
         mimes: Vec<String>,
     },
-    /// A decoded chunk of the chosen read is available.
     Chunk {
         mime: String,
         bytes: Vec<u8>,
     },
-    /// The chosen read finished; `bytes` is the reassembled payload. An empty
-    /// `bytes` (and empty `mime`) is the terminal reporting an empty read.
     Done {
         mime: String,
         bytes: Vec<u8>,
@@ -83,11 +60,6 @@ enum State {
     Done,
 }
 
-/// Parses the OSC 5522 paste event stream.
-///
-/// Invariant: a `DONE` packet ends only the session whose one-time password
-/// it carries, so a stale `DONE` from a previous paste event is ignored
-/// rather than mistaken for the current read finishing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PasteController {
     state: State,
@@ -98,7 +70,6 @@ impl PasteController {
         PasteController { state: State::Idle }
     }
 
-    /// Feed one raw OSC 5522 body (after `5522;`, before the terminator).
     pub fn feed(&mut self, bytes: &[u8]) -> Transition {
         match parse_packet(bytes) {
             Err(PasteError::NotPaste) => Transition::Ignored,
@@ -110,8 +81,6 @@ impl PasteController {
     fn handle(&mut self, packet: Packet) -> Transition {
         let state = std::mem::replace(&mut self.state, State::Idle);
         match (state, packet) {
-            // A new OK starts a listing wherever we were: an unfinished read
-            // from the previous paste event is superseded.
             (State::Idle, Packet::Ok { password })
             | (State::Done, Packet::Ok { password })
             | (State::AwaitingChoice { .. }, Packet::Ok { password })
@@ -123,9 +92,6 @@ impl PasteController {
                 Transition::Ignored
             }
 
-            // The listing: collect offered mimes. Kitty answers the listing
-            // as a single DATA with `mime="."` and the type list in the
-            // payload; other terminals send one DATA per type.
             (
                 State::AwaitingChoice {
                     password,
@@ -170,8 +136,6 @@ impl PasteController {
                 }
             }
 
-            // DONE carries the session password; a mismatch is a stale
-            // packet from an earlier paste event.
             (State::AwaitingChoice { password, offered }, Packet::Done { password: done_pw })
                 if done_pw == password =>
             {
@@ -217,7 +181,6 @@ impl Default for PasteController {
     }
 }
 
-/// One decoded OSC 5522 read packet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Packet {
     Ok { password: Vec<u8> },
@@ -267,10 +230,6 @@ fn parse_packet(bytes: &[u8]) -> Result<Packet, PasteError> {
     }
 }
 
-/// The read request for one clipboard type, answered with DATA chunks and a
-/// DONE. The password is the decoded one-time password from the listing;
-/// it is re-encoded here, so callers never handle wire encoding.
-/// An empty `name` omits the optional `:name=` field.
 pub fn read_request(password: &[u8], mime: &str, name: &str) -> String {
     let mut out = String::from("\x1b]5522;type=read:pw=");
     out.push_str(&b64_encode(password));
@@ -284,7 +243,6 @@ pub fn read_request(password: &[u8], mime: &str, name: &str) -> String {
     out
 }
 
-/// omp's paste-read choice over what the clipboard offered.
 pub fn choose_mime(offered: &[String]) -> Option<String> {
     MIME_PRIORITY
         .iter()
@@ -292,14 +250,10 @@ pub fn choose_mime(offered: &[String]) -> Option<String> {
         .map(|m| m.to_string())
 }
 
-/// A pasted text collapses into a chip when it exceeds the line or
-/// character budget (`PASTE_MAX_LINES` / `PASTE_MAX_CHARS`).
 pub fn should_collapse_text(text: &str) -> bool {
     text.split('\n').count() > PASTE_MAX_LINES || text.chars().count() > PASTE_MAX_CHARS
 }
 
-/// Width and height of encoded image bytes, by mime type. Pure header
-/// probes: PNG IHDR, GIF logical screen, JPEG SOF0/SOF2, WebP VP8/VP8L/VP8X.
 pub fn decode_image_dim(bytes: &[u8], mime: &str) -> Option<(u32, u32)> {
     match mime {
         "image/png" => png_dim(bytes),
@@ -341,7 +295,6 @@ fn jpeg_dim(b: &[u8]) -> Option<(u32, u32)> {
             return None;
         }
         let marker = b[i + 1];
-        // Standalone markers carry no length.
         if (0xd0..=0xd9).contains(&marker) || marker == 0x01 {
             i += 2;
             continue;
@@ -360,7 +313,6 @@ fn jpeg_dim(b: &[u8]) -> Option<(u32, u32)> {
             return Some((width.into(), height.into()));
         }
         if marker == 0xda {
-            // Start of scan: no SOF header exists.
             return None;
         }
         i += 2 + len;
@@ -373,13 +325,11 @@ fn webp_dim(b: &[u8]) -> Option<(u32, u32)> {
         return None;
     }
     match &b[12..16] {
-        // Extended format: 24-bit little-endian canvas size minus one.
         b"VP8X" if b.len() >= 30 => {
             let width = u32::from_le_bytes([b[24], b[25], b[26], 0]) + 1;
             let height = u32::from_le_bytes([b[27], b[28], b[29], 0]) + 1;
             Some((width, height))
         }
-        // Lossy: frame tag, sync code, then 14-bit little-endian pairs.
         b"VP8 " if b.len() >= 30 => {
             if b[23..26] != [0x9d, 0x01, 0x2a] {
                 return None;
@@ -388,7 +338,6 @@ fn webp_dim(b: &[u8]) -> Option<(u32, u32)> {
             let height = u16::from_le_bytes([b[28], b[29]]) & 0x3fff;
             Some((width.into(), height.into()))
         }
-        // Lossless: signature, then 14-bit pairs minus one.
         b"VP8L" if b.len() >= 25 => {
             if b[20] != 0x2f {
                 return None;
@@ -402,7 +351,6 @@ fn webp_dim(b: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-/// Kitty's `mime="."` listing payload: one type per line.
 fn listing_lines(data: &[u8]) -> Vec<String> {
     String::from_utf8_lossy(data)
         .lines()
@@ -413,7 +361,6 @@ fn listing_lines(data: &[u8]) -> Vec<String> {
 
 const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// Standard base64 with padding, the one wire encoding for OSC 5522 values.
 pub fn b64_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -437,7 +384,6 @@ pub fn b64_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// Inverse of [`b64_encode`]; padding must terminate the input.
 pub fn b64_decode(input: &[u8]) -> Result<Vec<u8>, PasteError> {
     let mut vals = Vec::with_capacity(input.len());
     let mut pad = 0;

@@ -248,9 +248,6 @@ pub struct JobDetails {
     pub run_count: u64,
 }
 
-/// Typed view of a tool result's `details` field. Decoded once at the
-/// protocol boundary from the RPC surface shapes; shapes the daemon adds
-/// later land verbatim in `Other`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToolDetails {
     Bash(BashDetails),
@@ -285,10 +282,6 @@ fn decode_diff(details: &Value) -> Option<ToolDetails> {
     }
 }
 
-/// Decode a tool result's `details` JSON into the typed shape documented in
-/// the RPC surface. `tool_name` picks the expected shape first; the untagged
-/// probe then covers other tools whose details match a documented shape,
-/// and everything else stays raw in `Other`.
 pub fn decode_tool_details(tool_name: &str, details: &Value) -> ToolDetails {
     let hinted = match tool_name {
         "bash" | "exec" => decode::<BashDetails>(details).map(ToolDetails::Bash),
@@ -330,8 +323,6 @@ pub enum StreamingBehavior {
     FollowUp,
 }
 
-/// The `prompt` command frame: `message` plus optional `images` and
-/// `streamingBehavior`, serialized as one JSON line for the RPC stdin.
 #[derive(Debug, Clone, Serialize)]
 pub struct PromptCommand {
     #[serde(rename = "type")]

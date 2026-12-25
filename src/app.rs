@@ -45,8 +45,6 @@ fn string_fields(pairs: &[(&str, &str)]) -> Map<String, Value> {
         .collect()
 }
 
-/// Folds one RPC frame into the app. `now_ms` is the wall clock the caller
-/// reads once per batch, the single time source for tool-call timing.
 pub fn apply_frame(app: &mut App, frame: Frame, now_ms: u64) {
     match frame {
         Frame::Response {
@@ -102,8 +100,6 @@ pub fn apply_frame(app: &mut App, frame: Frame, now_ms: u64) {
             tool_name,
             args,
         } => {
-            // The call was announced by the assistant message; the start
-            // event only settles its timing.
             let id = tool_call_id;
             app.ensure_tool(Tool::new(id.clone(), tool_name, args));
             app.update_tool(&id, |tool| {
@@ -181,9 +177,6 @@ pub fn apply_frame(app: &mut App, frame: Frame, now_ms: u64) {
     }
 }
 
-/// The tool calls a message announces become tool entries, so the card is
-/// on screen while the call is still pending. The call id is the identity:
-/// the announcement and the execution events share it.
 fn ensure_pending_tools(app: &mut App, message: &AgentMessage) {
     for tool in pending_tools(message) {
         app.ensure_tool(tool);
@@ -369,22 +362,13 @@ fn tool_result_text(result: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// What the paste fold needs beyond the app's own state: raw bytes to write
-/// back to the terminal, or a status line for the composer's note.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PasteAction {
-    /// The packet is absorbed; nothing to send back.
     None,
-    /// An OSC 5522 read request to write to the terminal verbatim.
     Write(String),
-    /// A message for the note line.
     Note(String),
 }
 
-/// Folds one OSC 5522 paste-event body (the raw bytes after `5522;`) into
-/// the draft and its attachments. The one place that talks to the paste
-/// controller: mime choice, image dimensions and the collapse thresholds
-/// are decided here once, against [`crate::paste`]'s tables.
 pub fn apply_paste(app: &mut App, controller: &mut PasteController, bytes: &[u8]) -> PasteAction {
     match controller.feed(bytes) {
         Transition::Ignored => PasteAction::None,
@@ -392,8 +376,6 @@ pub fn apply_paste(app: &mut App, controller: &mut PasteController, bytes: &[u8]
         Transition::Offered { password, mimes } => match paste::choose_mime(&mimes) {
             Some(mime) => {
                 if mime.starts_with("image/") {
-                    // The chip mounts before the bytes arrive; the read
-                    // fills it in at DONE.
                     app.attachments.push(Attachment::Image {
                         data: String::new(),
                         mime: mime.clone(),
@@ -408,7 +390,6 @@ pub fn apply_paste(app: &mut App, controller: &mut PasteController, bytes: &[u8]
             }
             None => PasteAction::Note("no supported clipboard type".to_string()),
         },
-        // Chunks only advance the read; the payload lands at DONE.
         Transition::Chunk { .. } => PasteAction::None,
         Transition::Done { mime, bytes } => {
             if bytes.is_empty() {
@@ -466,8 +447,6 @@ pub fn apply_paste(app: &mut App, controller: &mut PasteController, bytes: &[u8]
     }
 }
 
-/// The chip this read opened: an image of the same mime still waiting for
-/// its bytes.
 fn in_flight_image(attachment: &Attachment, mime: &str) -> bool {
     matches!(
         attachment,
@@ -849,8 +828,6 @@ fn open_context(rpc: &mut Rpc, app: &mut App) {
     app.dirty = true;
 }
 
-/// Asks the backend for the session stats once a batch folded a finished
-/// message or compaction.
 pub fn refresh_stats_if_needed(rpc: &mut Rpc, app: &mut App) {
     if app.needs_stats_refresh {
         app.needs_stats_refresh = false;
@@ -1008,9 +985,6 @@ fn handle_slash(rpc: &mut Rpc, app: &mut App, command: &str) {
 }
 
 fn send_prompt(rpc: &mut Rpc, app: &mut App, text: &str) {
-    // The message carries omp's vision markers for the attached images;
-    // the images themselves ride as message content entries in the same
-    // order the markers number them.
     let mut message = text.trim().to_string();
     let markers = app.vision_markers();
     if !markers.is_empty() {
@@ -1020,7 +994,6 @@ fn send_prompt(rpc: &mut Rpc, app: &mut App, text: &str) {
     let mut command = PromptCommand::new(message);
     for attachment in &app.attachments {
         if let Attachment::Image { data, mime, .. } = attachment {
-            // An image still reading its bytes has nothing to send.
             if !data.is_empty() {
                 command = command.with_image(data.clone(), mime.clone());
             }
@@ -1033,7 +1006,6 @@ fn send_prompt(rpc: &mut Rpc, app: &mut App, text: &str) {
         .ok()
         .and_then(|value| value.as_object().cloned())
         .unwrap_or_default();
-    // `Rpc::send` stamps the frame's `type` and `id` itself.
     payload.remove("type");
     send(rpc, app, "prompt", payload);
     app.attachments.clear();

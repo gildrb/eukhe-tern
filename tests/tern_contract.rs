@@ -1,7 +1,3 @@
-//! Wire-level proof that the view Tern receives matches the chat contract
-//! Tern's own omp frontend uses: one flat `main`, one `dock` whose composer
-//! carries `composerPart` markers, and a caret-anchored autocomplete overlay
-//! in `layer`. The frames here are the bytes a real Tern would parse.
 
 use std::cell::RefCell;
 use std::io;
@@ -17,7 +13,6 @@ use tern_sdk::term::Terminal;
 use tern_sdk::ui::View;
 use tern_sdk::{Options, Session, SurfaceOptions};
 
-/// Records everything the session writes and answers the handshake once.
 struct Proof {
     reply: Option<&'static [u8]>,
     log: Rc<RefCell<Vec<u8>>>,
@@ -49,8 +44,6 @@ impl Terminal for Proof {
     }
 }
 
-/// Renders one view over a fake Tern and returns the JSON frame bodies
-/// written.
 fn frames_of_view(view: View<Msg>) -> Vec<serde_json::Value> {
     let log = Rc::new(RefCell::new(Vec::new()));
     let mut session =
@@ -70,8 +63,6 @@ fn frames_of_view(view: View<Msg>) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// Renders `app` with the assumed v1 terminal (no features stated) and
-/// returns the JSON frame bodies written.
 fn frames_of(app: &App) -> Vec<serde_json::Value> {
     frames_of_view(build_view(app))
 }
@@ -80,7 +71,6 @@ fn wire(app: &App) -> String {
     serde_json::to_string(&frames_of(app)).unwrap()
 }
 
-/// Renders `app` for a terminal that stated `features` and is in `phase`.
 fn wire_at(app: &App, features: &FeatureSet, phase: mobile::Phase, now_ms: u64) -> String {
     serde_json::to_string(&frames_of_view(build_view_at(app, features, phase, now_ms))).unwrap()
 }
@@ -89,7 +79,6 @@ fn says(app: &App, needle: &str) -> bool {
     wire(app).contains(needle)
 }
 
-/// A terminal's stated features: the one way tests build a `FeatureSet`.
 fn features_of(names: &[&str]) -> FeatureSet {
     FeatureSet::from_reply(
         &names
@@ -157,7 +146,6 @@ fn chat_wire_matches_the_omp_contract() {
     assert!(says(&app_with_turn(), "\"command\":\"ls\""));
     assert!(says(&app_with_turn(), "\"lang\":\"bash\""));
     assert!(says(&app_with_turn(), "\"took\":2000"));
-    // The tool's `at` feeds Tern's work-fold timing.
     assert!(says(&app_with_turn(), "\"at\":1000"));
     assert!(says(&app_with_turn(), "\"composerPart\":\"composer\""));
     assert!(says(&app_with_turn(), "\"composerPart\":\"bar\""));
@@ -177,11 +165,9 @@ fn streaming_wire_shows_the_working_part() {
 
 #[test]
 fn thinking_section_is_the_omp_thinking_role() {
-    // Settled: a folded section behind a plain label.
     let app = app_with_turn();
     assert!(says(&app, "\"role\":\"omp.thinking\""));
     assert!(says(&app, "\"chatPart\":\"thought\""));
-    // Live: spinner, clock and the live role.
     let mut app = app_with_turn();
     app.entries[1] = Entry::Assistant {
         blocks: vec![Block::Thinking("hmm".to_string())],
@@ -246,29 +232,23 @@ fn tool_cards_render_per_presenter_family() {
     app.entries.push(Entry::tool(mcp));
 
     let text = wire(&app);
-    // bash: inline run box, exit code, Failed state and truncation fact.
     assert!(text.contains("\"role\":\"omp.tool.bash\""), "{text}");
     assert!(text.contains("\"frame\":\"inline\""), "{text}");
     assert!(text.contains("\"exit\":2"), "{text}");
     assert!(text.contains("output truncated"), "{text}");
     assert!(text.contains("\"role\":\"omp.run.state\""), "{text}");
     assert!(text.contains("\"k\":\"ansi\""), "{text}");
-    // read: numbered code.
     assert!(text.contains("\"role\":\"omp.tool.read\""), "{text}");
     assert!(text.contains("\"numbers\":true"), "{text}");
-    // edit: one diff node with the path and the stats meta.
     assert!(text.contains("\"k\":\"diff\""), "{text}");
     assert!(text.contains("\"path\":\"src/a.ts\""), "{text}");
     assert!(text.contains("+1 −1"), "{text}");
-    // task: one agent node.
     assert!(text.contains("\"k\":\"agent\""), "{text}");
     assert!(text.contains("\"status\":\"done\""), "{text}");
-    // todo: a full-mode checklist with the item states.
     assert!(text.contains("\"k\":\"checklist\""), "{text}");
     assert!(text.contains("\"mode\":\"full\""), "{text}");
     assert!(text.contains("\"status\":\"done\""), "{text}");
     assert!(text.contains("\"status\":\"active\""), "{text}");
-    // mcp: the json tree with the label head.
     assert!(text.contains("\"k\":\"json\""), "{text}");
     assert!(
         text.contains("\"role\":\"omp.tool.mcp__srv__tool\""),
@@ -308,7 +288,6 @@ fn chips_row_is_omp_composer_chips_with_typed_cards() {
     let text = wire(&app);
     assert!(text.contains("\"role\":\"omp.composer.chips\""), "{text}");
     assert!(text.contains("\"role\":\"omp.composer.chip\""), "{text}");
-    // An image child makes the chip a picture; kind paste makes it text.
     assert!(text.contains("\"k\":\"image\""), "{text}");
     assert!(text.contains("\"blob\":\"ab12\""), "{text}");
     assert!(text.contains("\"w\":800"), "{text}");
@@ -334,14 +313,12 @@ fn layout_policy_tracks_the_terminal_word() {
     assert!(layout.kbd_as_button);
     assert_eq!(layout.echo, mobile::Echo::NoLocalEcho);
 
-    // A `features` event replaces the list wholesale: the phone detached.
     features.restate(&[]);
     let layout = mobile::layout_policy(&features, mobile::Phase::Running);
     assert_eq!(layout.composer, mobile::ComposerLayout::InlineWorkingRow);
     assert!(!layout.picker_tap);
     assert_eq!(layout.echo, mobile::Echo::Program);
 
-    // While starting, the terminal's typeahead owns the echo either way.
     let layout = mobile::layout_policy(&features, mobile::Phase::Starting);
     assert_eq!(layout.echo, mobile::Echo::NoLocalEcho);
 }
@@ -365,9 +342,7 @@ fn a_phone_terminal_gets_the_tray_and_sheets() {
     let text = wire_at(&app, &features, mobile::Phase::Running, 0);
     assert!(text.contains("\"role\":\"omp.tray\""), "{text}");
     assert!(text.contains("\"chatPart\":\"working\""), "{text}");
-    // Panels keep omp's own landed size (lg) on every window.
     assert!(text.contains("\"size\":\"lg\""), "{text}");
-    // The editor keeps no typeahead once running.
     assert!(!text.contains("\"typeahead\":true"), "{text}");
 }
 
@@ -421,8 +396,6 @@ fn completion_items_carry_kind_and_insert_text() {
 
 #[test]
 fn a_thought_and_its_answer_are_separate_reply_parts() {
-    // The thought-only reply is a step of its own (folded as a thought
-    // block), with the tool beside it in `main` and the answer after it.
     let text = wire(&app_with_turn());
     let thought = text.find("\"chatPart\":\"thought\"").expect("thought part");
     let tool = text.find("\"role\":\"omp.tool.bash\"").expect("tool role");
@@ -448,7 +421,6 @@ fn a_user_toggle_keeps_a_settled_tool_open() {
         says(&app, "\"collapsed\":false"),
         "an opened tool stays open across renders"
     );
-    // A running tool is open by default; the user can fold it explicitly.
     let mut app = App::new(".".to_string());
     let mut bash = Tool::new("t1", "bash", serde_json::json!({ "command": "ls" }));
     bash.status = ToolStatus::Running;

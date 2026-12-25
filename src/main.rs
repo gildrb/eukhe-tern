@@ -52,9 +52,6 @@ fn run() -> Result<(), String> {
         }
         Err(error) => return Err(format!("failed to connect to Tern: {error}")),
     };
-    // The hello reply's word, read once; every later `features` event
-    // restates it below. The one place the session's capabilities become
-    // the app's FeatureSet.
     let (reply_features, apc, credits, kinds) = {
         let caps = session.caps();
         (
@@ -84,10 +81,7 @@ fn run() -> Result<(), String> {
     if let Err(error) = session.stylesheet(surface, "theme", Some(eukhe_tern::theme::STYLESHEET)) {
         app.set_note(format!("failed to install stylesheet: {error}"));
     }
-    // The session is starting until the first `get_state` lands; the phase
-    // is what turns the editor's `typeahead` off.
     let mut phase = mobile::Phase::Starting;
-    // The one paste controller; every OSC 5522 body folds through it.
     let mut paste_controller = PasteController::new();
     if let Err(error) = initial_commands(&mut rpc) {
         let _ = session.close();
@@ -100,11 +94,7 @@ fn run() -> Result<(), String> {
     session
         .focus(surface, Some(EDITOR_ID))
         .map_err(|error| format!("failed to focus editor: {error}"))?;
-    // A focused editor draws typed text ahead of the program; overlays own
-    // the keyboard, so the composer is blurred while one is open.
     let mut editor_focused = true;
-    // Enhanced paste rides DEC mode 5522, not the TSP handshake: on while
-    // the composer is up, off when it goes away.
     session
         .write_raw(paste::enable().as_bytes())
         .map_err(|error| format!("failed to enable enhanced paste: {error}"))?;
@@ -168,10 +158,6 @@ fn run() -> Result<(), String> {
             }
             Ok(Some(Input::Event(Event::Toggle(toggle)))) => {
                 if toggle.sf.as_deref().is_none_or(|sf| sf == surface_id) {
-                    // A tool card in `main` carries its tool id as `key`, so
-                    // Tern's node id is `main.<key>`. Nested toggles (an
-                    // agent row inside a tool body) have a longer path and
-                    // must not flip the outer card.
                     let key = toggle.key.as_ref().and_then(|value| value.as_str());
                     if let Some(key) = key.filter(|key| toggle.id == format!("main.{key}")) {
                         let collapsed = toggle.open.map_or(toggle.collapsed, |open| !open);
@@ -187,8 +173,6 @@ fn run() -> Result<(), String> {
                 }
             }
             Ok(Some(Input::Event(Event::Features(features_event)))) => {
-                // The list replaces the reply's wholesale; a phone
-                // attaching or detaching changes it mid-session.
                 features.restate(&features_event.features);
                 app.dirty = true;
             }
@@ -234,16 +218,11 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// Whether a failed TSP handshake should fall back to Eukhe's own TUI:
-/// inside Tern (native surfaces off or no surface answer) or when the
-/// `eukhe` CLI handed the session to this frontend.
 fn should_fallback() -> bool {
     std::env::var("EUKHE_TERN_ACTIVE").as_deref() == Ok("1")
         || std::env::var("TERM_PROGRAM").is_ok_and(|value| value.eq_ignore_ascii_case("tern"))
 }
 
-/// Runs Eukhe's terminal UI with the same arguments and `TERN_TSP=0`, so
-/// the handoff cannot bounce back here.
 fn fallback_tui(args: &[String]) -> Result<(), String> {
     let mut command = std::process::Command::new(binary());
     command.args(args).env("TERN_TSP", "0");
@@ -262,7 +241,6 @@ fn fallback_tui(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// The `--cwd` value in the launch arguments, when one names a directory.
 fn cwd_from_args(args: &[String]) -> Option<std::path::PathBuf> {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -276,8 +254,6 @@ fn cwd_from_args(args: &[String]) -> Option<std::path::PathBuf> {
     None
 }
 
-/// OSC 7: the working directory as a `file://` URL, which Tern reads as the
-/// pane's folder (its composer place chip and split starting points).
 fn report_dir(session: &mut Session<Msg>, dir: &std::path::Path) {
     let Some(text) = dir.to_str() else {
         return;
@@ -299,10 +275,6 @@ fn report_dir(session: &mut Session<Msg>, dir: &std::path::Path) {
     let _ = session.write_raw(format!("\x1b]7;{url}\x07").as_bytes());
 }
 
-/// Restarts the backend in `dir` for Tern's `session.move` action (the
-/// composer's directory chip). Eukhe RPC has no cwd move, so the move opens
-/// a fresh session in the chosen directory; the surface and its stats reset
-/// to that session.
 fn move_backend(
     args: &[String],
     rpc: &mut Rpc,
@@ -338,10 +310,6 @@ fn move_backend(
     true
 }
 
-/// The launch arguments carried over to a moved session: the working
-/// directory flag and any session selector that pins the old session go;
-/// a durable session reopens with `--resume` and the new directory as its
-/// explicit cwd override.
 fn args_for_move(args: &[String], dir: &str, resume: Option<&str>) -> Vec<String> {
     let mut moved = Vec::new();
     let mut iter = args.iter().peekable();
@@ -371,9 +339,6 @@ fn args_for_move(args: &[String], dir: &str, resume: Option<&str>) -> Vec<String
     moved
 }
 
-/// Registers every landed image attachment's bytes with the session once
-/// and records the returned blob id on the chip — the fact the view reads
-/// to draw its `image` child.
 fn register_blobs(session: &mut Session<Msg>, app: &mut App) {
     let mut failed = false;
     for attachment in app.attachments.iter_mut() {
@@ -383,8 +348,6 @@ fn register_blobs(session: &mut Session<Msg>, app: &mut App) {
         else {
             continue;
         };
-        // In-flight chips have no bytes yet; already-registered ones carry
-        // their id.
         if blob.is_some() || data.is_empty() {
             continue;
         }
@@ -393,7 +356,6 @@ fn register_blobs(session: &mut Session<Msg>, app: &mut App) {
                 Ok(id) => *blob = Some(id),
                 Err(_) => failed = true,
             },
-            // Not base64: the paste fold landed something it cannot have.
             Err(_) => failed = true,
         }
     }
@@ -420,8 +382,6 @@ fn drain_events(app: &mut App, rpc: &Rpc) {
     }
 }
 
-/// Appends one backend line to the trace file when `EUKHE_TERN_TRACE` names
-/// one. The proof uses it to see the frames the backend really sent.
 fn trace_frame(line: &str) {
     let Ok(path) = std::env::var("EUKHE_TERN_TRACE") else {
         return;
@@ -435,7 +395,6 @@ fn trace_frame(line: &str) {
         let _ = writeln!(file, "{line}");
     }
 }
-/// The wall clock, one reading per batch or render.
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
