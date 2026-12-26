@@ -12,6 +12,7 @@ use serde_json::Value;
 )]
 pub enum Frame {
     Response {
+        id: Option<String>,
         command: String,
         success: bool,
         #[serde(default)]

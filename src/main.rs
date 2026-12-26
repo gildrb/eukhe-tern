@@ -41,17 +41,16 @@ fn run() -> Result<(), String> {
         .feature(feature::EDIT)
         .feature(feature::UNDO)
         .feature(feature::SEND);
-    let mut session = match Session::<Msg>::connect(options) {
-        Ok(Some(session)) => session,
-        Ok(None) | Err(_) if should_fallback() => return fallback_tui(&args),
-        Ok(None) => {
-            return Err(
+    let mut session =
+        match Session::<Msg>::connect(options) {
+            Ok(Some(session)) => session,
+            Ok(None) | Err(_) if should_fallback() => return fallback_tui(&args),
+            Ok(None) => return Err(
                 "Tern Surface Protocol is not available here; run eukhe-tern inside a Tern pane"
                     .to_string(),
-            )
-        }
-        Err(error) => return Err(format!("failed to connect to Tern: {error}")),
-    };
+            ),
+            Err(error) => return Err(format!("failed to connect to Tern: {error}")),
+        };
     let (reply_features, apc, credits, kinds) = {
         let caps = session.caps();
         (
@@ -101,7 +100,7 @@ fn run() -> Result<(), String> {
     report_dir(&mut session, std::path::Path::new(&app.cwd));
     let surface_id = session.surface_id(surface).to_string();
     loop {
-        drain_events(&mut app, &rpc);
+        drain_events(&mut app, &mut rpc);
         refresh_stats_if_needed(&mut rpc, &mut app);
         if phase == mobile::Phase::Starting && app.model != "no model" {
             phase = mobile::Phase::Running;
@@ -364,14 +363,14 @@ fn register_blobs(session: &mut Session<Msg>, app: &mut App) {
     }
 }
 
-fn drain_events(app: &mut App, rpc: &Rpc) {
+fn drain_events(app: &mut App, rpc: &mut Rpc) {
     let now_ms = now_ms();
     while let Ok(message) = rpc.events().try_recv() {
         match message {
             Some(line) => {
                 trace_frame(&line);
                 if let Some(frame) = Frame::parse(&line) {
-                    apply_frame(app, frame, now_ms);
+                    apply_frame(rpc, app, frame, now_ms);
                 }
             }
             None => {

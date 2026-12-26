@@ -6,11 +6,21 @@ use std::thread;
 use serde_json::{Map, Value};
 use tern_sdk::Waker;
 
+pub(crate) enum PickerRequest {
+    Model {
+        selector: String,
+        level: Option<String>,
+    },
+    Thinking,
+    State,
+}
+
 pub struct Rpc {
     stdin: ChildStdin,
     child: Child,
     events: Receiver<Option<String>>,
     next_id: u64,
+    pub(crate) picker: Option<(String, PickerRequest)>,
 }
 
 pub fn binary() -> String {
@@ -19,11 +29,13 @@ pub fn binary() -> String {
 
 impl Rpc {
     pub fn start(args: &[String], waker: Option<Waker>) -> Result<Self, String> {
-        let bin = binary();
-        let mut child = Command::new(bin)
-            .arg("--mode")
-            .arg("rpc")
-            .args(args)
+        let mut command = Command::new(binary());
+        command.arg("--mode").arg("rpc").args(args);
+        Self::spawn(command, waker)
+    }
+
+    pub(crate) fn spawn(mut command: Command, waker: Option<Waker>) -> Result<Self, String> {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -53,6 +65,7 @@ impl Rpc {
             child,
             events: rx,
             next_id: 0,
+            picker: None,
         })
     }
 
@@ -60,12 +73,18 @@ impl Rpc {
         &self.events
     }
 
-    pub fn send(&mut self, command: &str, mut payload: Map<String, Value>) -> Result<(), String> {
+    pub fn send(&mut self, command: &str, payload: Map<String, Value>) -> Result<(), String> {
+        self.request(command, payload).map(drop)
+    }
+
+    pub(crate) fn request(
+        &mut self,
+        command: &str,
+        mut payload: Map<String, Value>,
+    ) -> Result<String, String> {
         self.next_id += 1;
-        payload.insert(
-            "id".to_string(),
-            Value::String(format!("ui-{}", self.next_id)),
-        );
+        let id = format!("ui-{}", self.next_id);
+        payload.insert("id".to_string(), Value::String(id.clone()));
         payload.insert("type".to_string(), Value::String(command.to_string()));
         let line =
             serde_json::to_string(&Value::Object(payload)).map_err(|error| error.to_string())?;
@@ -73,7 +92,8 @@ impl Rpc {
             .write_all(line.as_bytes())
             .and_then(|()| self.stdin.write_all(b"\n"))
             .and_then(|()| self.stdin.flush())
-            .map_err(|error| format!("eukhe rpc write failed: {error}"))
+            .map_err(|error| format!("eukhe rpc write failed: {error}"))?;
+        Ok(id)
     }
 
     pub fn send_simple(&mut self, command: &str) -> Result<(), String> {

@@ -4,15 +4,15 @@ use tern_sdk::Key;
 
 use crate::autocomplete;
 use crate::model::{
-    blocks_of, clamped_level, pending_tools, App, Attachment, Entry, ModelChoice, ModelPickerState,
-    Msg, Overlay, Tool, ToolStatus,
+    blocks_of, pending_tools, App, Attachment, Entry, ModelChoice, ModelPickerState, Msg, Overlay,
+    Tool, ToolStatus,
 };
 use crate::paste::{self, PasteController, Transition};
 use crate::protocol::{
     decode, AgentMessage, CommandsData, Frame, MessagesData, ModelInfo, ModelsData, PromptCommand,
     SessionState, SessionStats, StreamingBehavior, ToolOutput,
 };
-use crate::rpc::Rpc;
+use crate::rpc::{PickerRequest, Rpc};
 
 pub fn initial_commands(rpc: &mut Rpc) -> Result<(), String> {
     for command in [
@@ -45,14 +45,65 @@ fn string_fields(pairs: &[(&str, &str)]) -> Map<String, Value> {
         .collect()
 }
 
-pub fn apply_frame(app: &mut App, frame: Frame, now_ms: u64) {
+pub fn apply_frame(rpc: &mut Rpc, app: &mut App, frame: Frame, now_ms: u64) {
     match frame {
         Frame::Response {
+            id,
             command,
             success,
             data,
             error,
-        } => apply_response(app, &command, success, &data, error.as_deref(), now_ms),
+        } => {
+            if let Some((_, request)) = rpc
+                .picker
+                .take_if(|(pending, _)| Some(&*pending) == id.as_ref())
+            {
+                if !success {
+                    app.set_note(error.unwrap_or_else(|| "request failed".into()));
+                    if !matches!(request, PickerRequest::State) {
+                        picker_request(rpc, app, "get_state", Map::new(), PickerRequest::State);
+                    }
+                    return;
+                }
+                match request {
+                    PickerRequest::Model { selector, level } => {
+                        let Some(model) = decode::<ModelInfo>(&data) else {
+                            app.set_note("Invalid model acknowledgement".into());
+                            picker_request(rpc, app, "get_state", Map::new(), PickerRequest::State);
+                            return;
+                        };
+                        apply_model(app, &model);
+                        app.dirty = true;
+                        if app.current_selector().as_ref() != Some(&selector) {
+                            app.set_note("Backend selected a different model".into());
+                        } else if let Some(level) = level {
+                            picker_request(
+                                rpc,
+                                app,
+                                "set_thinking_level",
+                                string_fields(&[("level", &level)]),
+                                PickerRequest::Thinking,
+                            );
+                            return;
+                        }
+                    }
+                    PickerRequest::State => {
+                        if app.note.as_deref() == Some(PICKER_BUSY) {
+                            app.note = None;
+                        }
+                        apply_response(app, &command, true, &data, None, now_ms);
+                        return;
+                    }
+                    PickerRequest::Thinking => {}
+                }
+                picker_request(rpc, app, "get_state", Map::new(), PickerRequest::State);
+            } else if !matches!(
+                command.as_str(),
+                "set_model" | "set_thinking_level" | "cycle_thinking_level"
+            ) {
+                apply_response(app, &command, success, &data, error.as_deref(), now_ms);
+            }
+        }
         Frame::AgentStart => {
             app.streaming = true;
             app.turn_started_at_ms = Some(now_ms);
@@ -243,27 +294,6 @@ fn apply_response(
                 picker.loading = false;
             }
             app.settle_picker_selection();
-            app.note = None;
-            app.dirty = true;
-        }
-        "set_model" => {
-            app.overlay = None;
-            app.note = None;
-            if let Some(model) = decode::<ModelInfo>(data) {
-                apply_model(app, &model);
-                if let Some(choice) = app.current_model() {
-                    if let Some(level) = clamped_level(&choice.thinking_levels, &app.thinking) {
-                        app.thinking = level;
-                    }
-                }
-            }
-            app.dirty = true;
-        }
-        "cycle_thinking_level" => {
-            if let Some(level) = data.get("level").and_then(Value::as_str) {
-                app.thinking = level.to_string();
-            }
-            app.note = None;
             app.dirty = true;
         }
         "new_session" => {
@@ -486,7 +516,7 @@ pub fn handle_key(rpc: &mut Rpc, app: &mut App, key: &Key) {
         return;
     }
     if key.shift && key.name == "tab" {
-        send_simple(rpc, app, "cycle_thinking_level");
+        cycle_thinking(rpc, app);
         return;
     }
     if app.completion.is_some() {
@@ -782,7 +812,7 @@ pub fn handle_msg(rpc: &mut Rpc, app: &mut App, msg: Msg) {
             app.overlay = None;
             app.dirty = true;
         }
-        Msg::CycleThinking => send_simple(rpc, app, "cycle_thinking_level"),
+        Msg::CycleThinking => cycle_thinking(rpc, app),
         Msg::RefreshStats => send_simple(rpc, app, "get_session_stats"),
         Msg::PickerSelect(item) => select_picker_model(app, &item),
         Msg::PickerActivate(item) => pick_model_by_selector(rpc, app, &item),
@@ -905,40 +935,70 @@ fn activate_item(app: &mut App, item: &str) {
     }
 }
 
+const PICKER_BUSY: &str = "Model change pending; retry when confirmed";
+
+fn picker_busy(rpc: &Rpc, app: &mut App) -> bool {
+    if rpc.picker.is_none() {
+        return false;
+    }
+    if app.note.is_none() {
+        app.set_note(PICKER_BUSY.into());
+    }
+    true
+}
+
+fn cycle_thinking(rpc: &mut Rpc, app: &mut App) {
+    if !picker_busy(rpc, app) {
+        picker_request(
+            rpc,
+            app,
+            "cycle_thinking_level",
+            Map::new(),
+            PickerRequest::Thinking,
+        );
+    }
+}
+
+fn picker_request(
+    rpc: &mut Rpc,
+    app: &mut App,
+    command: &str,
+    fields: Map<String, Value>,
+    request: PickerRequest,
+) {
+    match rpc.request(command, fields) {
+        Ok(id) => rpc.picker = Some((id, request)),
+        Err(error) => app.set_note(error),
+    }
+}
+
 fn pick_model_by_selector(rpc: &mut Rpc, app: &mut App, selector: &str) {
-    let Some(choice) = app.model_by_selector(selector).cloned() else {
+    if picker_busy(rpc, app) {
+        return;
+    }
+    let Some(choice) = app.model_by_selector(selector) else {
         return;
     };
     let pending = match app.overlay.as_ref() {
-        Some(Overlay::Model(picker)) => picker.pending_level.clone(),
+        Some(Overlay::Model(picker)) if picker.selected.as_deref() == Some(selector) => {
+            picker.pending_level.clone()
+        }
         _ => None,
     };
-    send(
+    let fields = string_fields(&[("provider", &choice.provider), ("modelId", &choice.id)]);
+    app.overlay = None;
+    app.note = None;
+    app.dirty = true;
+    picker_request(
         rpc,
         app,
         "set_model",
-        string_fields(&[("provider", &choice.provider), ("modelId", &choice.id)]),
+        fields,
+        PickerRequest::Model {
+            selector: selector.to_owned(),
+            level: pending,
+        },
     );
-    let had_pending = pending.is_some();
-    let level = pending.or_else(|| clamped_level(&choice.thinking_levels, &app.thinking));
-    app.model = choice.name;
-    app.model_id = choice.id;
-    app.provider = choice.provider;
-    app.overlay = None;
-    app.note = None;
-    if let Some(level) = level {
-        let changed = level != app.thinking;
-        app.thinking = level.clone();
-        if changed || had_pending {
-            send(
-                rpc,
-                app,
-                "set_thinking_level",
-                string_fields(&[("level", &level)]),
-            );
-        }
-    }
-    app.dirty = true;
 }
 
 fn submit(rpc: &mut Rpc, app: &mut App) {
@@ -948,6 +1008,12 @@ fn submit(rpc: &mut Rpc, app: &mut App) {
 
 pub fn submit_text(rpc: &mut Rpc, app: &mut App, text: String) {
     if text.trim().is_empty() {
+        return;
+    }
+    if picker_busy(rpc, app) {
+        if app.draft.text() != text {
+            app.draft.replace(text);
+        }
         return;
     }
     app.completion = None;
@@ -1037,6 +1103,125 @@ fn navigate_history(app: &mut App, previous: bool) {
 mod tests {
     use super::*;
 
+    fn echo_rpc() -> Rpc {
+        Rpc::spawn(std::process::Command::new("cat"), None).unwrap()
+    }
+
+    fn next_command(rpc: &Rpc) -> Value {
+        let line = rpc
+            .events()
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn reply(rpc: &mut Rpc, app: &mut App, request: &Value, success: bool, data: Value) {
+        let frame = serde_json::json!({"type":"response", "command":request["type"], "id":request["id"], "success":success, "error":"denied", "data":data});
+        apply_frame(rpc, app, Frame::parse(&frame.to_string()).unwrap(), 0);
+    }
+
+    #[test]
+    fn picker_switch_serializes_model_level_and_prompt() {
+        use serde_json::json;
+        for (accepted, explicit, level_accepted) in [
+            (false, true, false),
+            (true, false, false),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            let mut app = App::new(".".into());
+            let mut rpc = echo_rpc();
+            let model = json!({"provider":"new", "id":"shared", "name":"New", "reasoning":true});
+            apply_response(
+                &mut app,
+                "get_available_models",
+                true,
+                &json!({"models":[model]}),
+                None,
+                0,
+            );
+            app.provider = "old".into();
+            app.model_id = "shared".into();
+            app.thinking = "low".into();
+            let mut picker = ModelPickerState::new(Some("new/shared".into()), false);
+            picker.pending_level = explicit.then(|| "high".into());
+            app.overlay = Some(Overlay::Model(picker));
+            pick_model_by_selector(&mut rpc, &mut app, "new/shared");
+            let requested = next_command(&rpc);
+            assert_eq!(requested["type"], "set_model");
+            assert_eq!(requested["provider"], "new");
+            pick_model_by_selector(&mut rpc, &mut app, "new/shared");
+            cycle_thinking(&mut rpc, &mut app);
+            submit_text(&mut rpc, &mut app, "draft".into());
+            assert_eq!(app.draft.text(), "draft");
+            reply(
+                &mut rpc,
+                &mut app,
+                &json!({"type":"set_model", "id":"stale"}),
+                true,
+                model.clone(),
+            );
+            assert_eq!(
+                (app.provider.as_str(), app.thinking.as_str()),
+                ("old", "low")
+            );
+            reply(&mut rpc, &mut app, &requested, accepted, model.clone());
+            if accepted && explicit {
+                let level = next_command(&rpc);
+                assert_eq!(level["type"], "set_thinking_level");
+                assert_eq!(level["level"], "high");
+                assert_eq!(app.provider, "new");
+                submit(&mut rpc, &mut app);
+                reply(&mut rpc, &mut app, &level, level_accepted, Value::Null);
+            } else if !accepted {
+                assert_eq!(app.provider, "old");
+                assert_eq!(app.note.as_deref(), Some("denied"));
+            }
+            let refresh = next_command(&rpc);
+            assert_eq!(refresh["type"], "get_state");
+            let level = if level_accepted { "high" } else { "low" };
+            reply(
+                &mut rpc,
+                &mut app,
+                &refresh,
+                true,
+                json!({"thinkingLevel":level}),
+            );
+            assert_eq!(app.thinking, level);
+            assert_eq!(
+                app.note.as_deref(),
+                (!accepted || explicit && !level_accepted).then_some("denied")
+            );
+            submit(&mut rpc, &mut app);
+            assert_eq!(next_command(&rpc)["message"], "draft");
+        }
+    }
+
+    #[test]
+    fn picker_write_failure_preserves_active_model_and_error() {
+        let mut rpc = Rpc::spawn(std::process::Command::new("true"), None).unwrap();
+        assert!(rpc
+            .events()
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap()
+            .is_none());
+        let mut app = App::new(".".into());
+        app.provider = "old".into();
+        apply_response(
+            &mut app,
+            "get_available_models",
+            true,
+            &serde_json::json!({"models":[{"provider":"other", "id":"model"}]}),
+            None,
+            0,
+        );
+        pick_model_by_selector(&mut rpc, &mut app, "other/model");
+        assert_eq!(app.provider, "old");
+        assert!(rpc.picker.is_none());
+        assert!(app.note.as_deref().unwrap().contains("rpc write failed"));
+    }
+
     #[test]
     fn tool_end_decodes_details_once() {
         let start = Frame::parse(
@@ -1044,12 +1229,13 @@ mod tests {
         )
         .unwrap();
         let mut app = App::new(".".to_string());
-        apply_frame(&mut app, start, 500);
+        let mut rpc = echo_rpc();
+        apply_frame(&mut rpc, &mut app, start, 500);
         let frame = Frame::parse(
       r#"{"type":"tool_execution_end","toolCallId":"t1","result":{"content":[{"type":"text","text":"out"}],"details":{"command":"ls","exitCode":2}},"isError":true}"#,
         )
         .unwrap();
-        apply_frame(&mut app, frame, 1_000);
+        apply_frame(&mut rpc, &mut app, frame, 1_000);
         match app.entries.as_slice() {
             [Entry::Tool(tool)] => {
                 assert!(tool.error);
@@ -1073,6 +1259,7 @@ mod tests {
     #[test]
     fn a_real_turn_renders_the_reply_and_the_tool_card() {
         let mut app = App::new(".".to_string());
+        let mut rpc = echo_rpc();
         for line in [
             r#"{"type":"message_start","message":{"role":"user","content":"hello","timestamp":1}}"#,
             r#"{"type":"message_start","message":{"role":"assistant","content":[{"type":"thinking","thinking":"thinking now"},{"type":"text","text":"Hello from Eukhe"},{"type":"toolCall","id":"call-1","name":"bash","arguments":{"script":"echo hi"}}],"api":"faux","provider":"faux","model":"faux-1","stopReason":"toolUse","timestamp":2}}"#,
@@ -1080,7 +1267,7 @@ mod tests {
             r#"{"type":"tool_execution_end","toolCallId":"call-1","toolName":"bash","result":{"content":[{"type":"text","text":"hi"}]},"isError":false}"#,
         ] {
             let frame = Frame::parse(line).unwrap();
-            apply_frame(&mut app, frame, 100);
+            apply_frame(&mut rpc, &mut app, frame, 100);
         }
         assert_eq!(app.entries.len(), 3, "{:?}", app.entries);
         let names: Vec<&str> = app
